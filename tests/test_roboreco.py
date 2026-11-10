@@ -321,3 +321,57 @@ def test_roboreco_loader_metadata(tmp_path):
     assert loader.get_episode_count() == 1
     frame = loader.load_frame(0, 0)
     assert frame["observation.state"].shape == (10,)
+
+
+# ---------------- Task 3.2: provenance metadata + RoboFrameDataset roundtrip ----------------
+
+VIDEO_DTYPES = {
+    "observation.images.main": [IMG_H, IMG_W, 3],
+}
+
+
+def test_dataset_provenance_metadata(tmp_path):
+    """White-box: schema_version / seed / producer.version all survive."""
+    _write_mcap(str(tmp_path / "mcap.mcap"))
+    _, out = _converted(tmp_path)
+    prov = json.loads((out / "meta" / "info.json").read_text())[
+        "dataset_provenance_sync"
+    ]
+    assert prov["schema_version"] == "provenance-v1"
+    assert prov["seed"] == 12345
+    assert prov["producer"]["version"] == "0.12.6"
+    assert prov["data_origin"] == "simulation"
+
+
+def test_roundtrip_robodataset_shapes(tmp_path):
+    """Batched loads expose [batch, dim] (and [batch, H, W, 3] in video mode)."""
+    import shutil
+
+    _write_mcap(str(tmp_path / "mcap.mcap"))
+    report, out = _converted(tmp_path)
+
+    ds = prf.RoboFrameDataset.from_path(str(out))
+    assert ds.num_frames == 3
+    assert ds.num_episodes == 1
+    batch = next(iter(ds.loader(batch_size=3, shuffle=False)))
+    assert tuple(batch["observation.state"].shape) == (3, 10)
+    assert tuple(batch["action"].shape) == (3, 3)
+    assert tuple(batch[f"annotations.obj3d.{EID_ROBOT}"].shape) == (3, 3)
+    assert tuple(batch[f"annotations.gt.{EID_ROBOT}"].shape) == (3, 4)
+    # teleported robot -> first action row is zero, later rows match deltas
+    assert float(batch["action"][0].sum()) == 0.0
+
+    if report["images_mode"] == "video":
+        assert tuple(batch[f"observation.images.{CAM}"].shape) == (
+            3,
+            IMG_H,
+            IMG_W,
+            3,
+        )
+    else:
+        # Parquet rgb fallback: the core reader ignores unknown dtypes; images
+        # are recovered via RoboRecoLoader (see test_roboreco_loader_metadata).
+        assert f"observation.images.{CAM}" not in batch
+        loader = prf.RoboRecoLoader(str(out))
+        frame = loader.load_frame(0, 0)
+        assert frame[f"observation.images.{CAM}"].size == IMG_H * IMG_W * 3

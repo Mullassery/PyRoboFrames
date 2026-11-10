@@ -74,6 +74,8 @@ torchcodec = ["torchcodec>=0.2"]
 mlx = ["mlx>=0.29.4,<0.33"]
 simready = ["usd-core>=23.11"]
 usd = ["usd-core>=23.11"]
+roboreco = ["mcap>=1.2", "pillow>=10"]
+
 omniverse = ["usd-core>=23.11"]
 # pandas is required (not just optional-import) by tests/test_storage.py's LeRobot
 # hub download path (`hub.py: _download_lerobot_partial` calls `Table.to_pandas()`).

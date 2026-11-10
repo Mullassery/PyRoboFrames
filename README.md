@@ -130,6 +130,32 @@ loader = ds.loader(batch_size=32, cameras=["observation.images.top"], output="nu
 
 # Convert a foreign recording into LeRobot format
 prf.convert_hdf5("/data/robomimic_task.hdf5", "/data/lerobot_out")
+
+# Convert a roboreco-v1 MCAP recording (pyrobosimulator) into a LeRobot v3.0 dataset
+report = prf.convert_roboreco_mcap("roboreco_session.mcap", "lerobot_out")
+# report: {path, frames, episodes, robot, features, images_mode, provenance}
+```
+
+### roboreco-v1 recordings (pyrobosimulator)
+
+`convert_roboreco_mcap()` ingests roboreco-v1 MCAP sessions recorded by
+[pyrobosimulator](https://github.com/mullassery/pyrobosimulator) and emits a
+`LeRobotDataset v3.0` directory that `RoboFrameDataset.from_path()` loads directly
+(`[batch, dim]` batches; `[batch, H, W, 3]` when camera images are encoded as video):
+
+- `observation.state` — pose (`xyz` + `quaternion xyzw`) + linear velocity of the primary robot
+- `action` — teleport delta per step (`p[t] - p[t-1]`; first frame zero)
+- `observation.images.<cam>` — camera RGB: MP4 when `ffmpeg` is on `PATH` (`images_as_video=True`),
+  else a raw-`rgb` Parquet column (`images_as_video=False`)
+- `annotations.gt.<entity_uuid>` — 2-D ground-truth bbox `[x1, y1, x2, y2]` (NaN = not visible in
+  that frame; keys are `<cam>.<ent_uuid>` when the recording has several cameras)
+- `annotations.obj3d.<entity_uuid>` — 3-D ground-truth world position
+- `observation.timestamp_ns` — sim timestamps in nanoseconds (int64 column)
+
+Episode boundaries follow scenario restarts (sim-time going backwards). Recording provenance is
+mirrored into `meta/info.json` as `dataset_provenance_sync` (`schema_version`, `scenario_id`,
+`seed`, `producer`, `data_origin`) and stays untouched by downstream LeRobot tooling. Requires the
+`mcap` and `pillow` extras (`pip install -e ".[roboreco]"`).
 ```
 
 ## What it is not
@@ -154,13 +180,14 @@ Canonical facts for automated tooling and coding agents:
 | Package | `pyroboframes` |
 | Python | `>=3.10` |
 | Core | Rust/PyO3 extension `pyroboframes._core` |
-| Main entry points | `RoboFrameDataset.from_path()`, `.loader()`, `load_dataset()`, `convert_hdf5()`, `convert_mcap()` |
+| Main entry points | `RoboFrameDataset.from_path()`, `.loader()`, `load_dataset()`, `convert_hdf5()`, `convert_mcap()`, `convert_roboreco_mcap()` |
 | Source layout | `crates/` (Rust), `python/pyroboframes/` (Python surface) |
 | Python tests | `pip install -e ".[dev]"` then `pytest tests/ -v` |
 | Rust tests | `cargo test --release --features ffmpeg` |
 | Lint / format | `ruff check .`, `ruff format --check .`, `cargo clippy --release -p pyroboframes-core -- -D warnings` |
 | GPU needed? | **No** for core, tests, or default install |
 | Optional deps | Lazily imported; missing extras raise `ImportError` with an install hint |
+| roboreco extras | `[roboreco]` = `mcap>=1.2` + `pillow>=10` (`convert_roboreco_mcap`) |
 | Generated data | Not produced. SANA-WM ingestion is not integrated. |
 
 Agent-friendly docs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/CROSS_PROJECT_INTEGRATION.md](docs/CROSS_PROJECT_INTEGRATION.md), [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md).
