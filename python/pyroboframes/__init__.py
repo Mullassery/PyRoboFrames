@@ -106,10 +106,12 @@ from ._format_registry import (
     get_registry,
     load_dataset,
 )
+from .roboreco import RoboRecoLoader, convert_roboreco_mcap
 from .gr00t import (
     Gr00tDatasetInfo,
     Gr00tLeRobotV2Loader,
     load_gr00t_dataset,
+
     validate_gr00t_dataset,
 )
 
@@ -244,6 +246,9 @@ __all__ = [
     "SimReadyDataset",
     "SimReadyConversionReport",
     "convert_simready",
+    # roboreco-v1 MCAP → LeRobot conversion (ECOSYSTEM Phase 3)
+    "convert_roboreco_mcap",
+    "RoboRecoLoader",
 ]
 
 __version__: str = _core.__version__

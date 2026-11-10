@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Callable, Any, Type
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+import json
 import logging
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ class DatasetFormat(Enum):
     NETCDF = "netcdf"
     SIMREADY = "simready"
     USD = "usd"
+    ROBORECO_MCAP = "roboreco-mcap"
     CUSTOM = "custom"
 
 
@@ -393,6 +395,26 @@ class FormatRegistry:
         except Exception:
             pass  # Graceful degradation if not available
 
+        # roboreco-v1 MCAP conversions (ECOSYSTEM Phase 3) — lazily import so
+        # the mcap/pillow extras stay optional.
+        try:
+            from .roboreco import RoboRecoLoader
+
+            self.register(
+                DatasetFormat.ROBORECO_MCAP,
+                FormatSpec(
+                    name="roboreco-mcap",
+                    format_enum=DatasetFormat.ROBORECO_MCAP,
+                    file_extensions=[".mcap"],
+                    loader_class=RoboRecoLoader,
+                    supports_streaming=True,
+                    supports_random_access=True,
+                    description="roboreco-v1 MCAP recordings converted to LeRobot v3.0",
+                ),
+            )
+        except ImportError:
+            pass  # Graceful degradation if mcap/pillow extras are not installed
+
     def register(self, format_enum: DatasetFormat, spec: FormatSpec):
         """Register a format loader."""
         self.formats[format_enum] = spec
@@ -444,6 +466,19 @@ class FormatRegistry:
         if (path / "meta" / "modality.json").is_file():
             logger.info("Auto-detected GR00T format from meta/modality.json")
             return self.formats[DatasetFormat.GROOT].loader_class(str(path))
+
+        # A LeRobot-style dir carrying roboreco provenance is a roboreco conversion.
+        info_path = path / "meta" / "info.json"
+        if info_path.is_file():
+            try:
+                info = json.loads(info_path.read_text())
+                if "dataset_provenance_sync" in info:
+                    logger.info("Auto-detected roboreco-mcap format from info.json")
+                    return self.formats[DatasetFormat.ROBORECO_MCAP].loader_class(
+                        str(path)
+                    )
+            except (ValueError, OSError):
+                pass
 
         # Auto-detect by file extension
         for fmt, spec in self.formats.items():
