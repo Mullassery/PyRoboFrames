@@ -10,11 +10,26 @@ Reads recordings written by ``pyrobosimulator`` ``backend/src/services/recorder.
                                  else an ``rgb``-dtype parquet column)
 - ``annotations.gt.<ent>``       2-D bbox ``[x1, y1, x2, y2]`` (NaN = not visible)
 - ``annotations.obj3d.<ent>``    3-D ground-truth position
-- ``observation.timestamp_ns``   nanosecond sim timestamps (int64)
+- ``observation.timestamp_ns``   nanosecond sim timestamps (int64); the
+                                 recording's clock anchor is copied into
+                                 ``meta/info.json`` as ``recording_clock``
+                                 (wall time = ``epoch_anchor_ns`` + this)
+- ``observation.image_age_s.<cam>`` seconds since the held camera frame was
+                                 captured (NaN before the camera's first frame)
 
-Provenance is mirrored into ``meta/info.json`` as ``dataset_provenance_sync``
-(``schema_version / scenario_id / seed / producer / data_origin``). Episode
-boundaries follow scenario restarts (sim-time going backwards).
+Cameras run at their own rate (e.g. 30 Hz on a 500 Hz physics loop): each row
+holds the camera's most recent frame (sample-and-hold), and ``image_age_s``
+says how old it is. When several robots carry the same sensor name, camera
+keys become ``<robot>.<sensor>`` so they never collide.
+
+The primary robot is the first ``entity_type == "robot"`` entity in the world
+state (not whichever ground-truth channel happened to be written first), so
+recordings without ``/roboreco/gt/*`` (e.g. state-only runs) still convert.
+
+The full provenance-v1 block is mirrored into ``meta/info.json`` as
+``dataset_provenance_sync`` unchanged (``producer.repo``, ``git_commit``,
+``world_id`` ... all kept). Episode boundaries follow scenario restarts
+(sim-time going backwards).
 """
 
 from __future__ import annotations
@@ -45,22 +60,18 @@ def _camera_key(sensor_name: str, robot: Optional[str]) -> str:
     return re.sub(r"_t\d+$", "", name)
 
 
-def _provenance_sync(compact: Dict[str, Any]) -> Dict[str, Any]:
-    """Non-null subset of the provenance-v1 block mirrored into ``meta/info.json``."""
-    producer = compact.get("producer") or {}
-    out = {
-        "schema_version": compact.get("schema_version", "provenance-v1"),
-        "scenario_id": compact.get("scenario_id"),
-        "seed": compact.get("seed"),
-        "producer": {
-            "name": producer.get("repo") or producer.get("name"),
-            "version": producer.get("version"),
-        },
-    }
-    if compact.get("data_origin"):
-        out["data_origin"] = compact["data_origin"]
-    if compact.get("sim_config"):
-        out["sim_config"] = compact["sim_config"]
+def _provenance_sync(block: Dict[str, Any]) -> Dict[str, Any]:
+    """The provenance-v1 block mirrored into ``meta/info.json``, unchanged.
+
+    Contract fields pass through as written by the producer; only
+    ``schema_version`` is defaulted. ``producer.name`` is added as an alias of
+    ``producer.repo`` for readers of the earlier compact form.
+    """
+    out = json.loads(json.dumps(block or {}))  # deep copy, JSON-safe
+    out.setdefault("schema_version", "provenance-v1")
+    producer = out.get("producer")
+    if isinstance(producer, dict) and producer.get("repo") and "name" not in producer:
+        producer["name"] = producer["repo"]
     return out
 
 
@@ -81,6 +92,7 @@ class _Session:
 
         self.robot = robot
         self.provenance: Dict[str, Any] = {}
+        self.clock: Dict[str, Any] = {}
         self.worldstates: List[Dict[str, Any]] = []
         self.sensor_names: List[str] = []
         gt_frames: List[tuple[str, Dict[str, Any]]] = []
@@ -94,13 +106,11 @@ class _Session:
                 env = json.loads(message.data)
                 if topic == "/roboreco/session":
                     self.provenance = env.get("provenance", {})
+                    self.clock = env.get("clock") or {}
                 elif topic == "/roboreco/world/state":
                     self.worldstates.append(env)
                 elif topic.startswith("/roboreco/gt/"):
-                    rec_robot = topic.rsplit("/", 1)[-1]
-                    gt_frames.append((rec_robot, env))
-                    if self.robot is None:
-                        self.robot = rec_robot
+                    gt_frames.append((topic.rsplit("/", 1)[-1], env))
                 elif topic.startswith("/roboreco/sensors/"):
                     sensor = topic[len("/roboreco/sensors/") :]
                     if sensor not in self.sensor_names:
@@ -110,6 +120,14 @@ class _Session:
 
         if not self.worldstates:
             raise ValueError(f"no roboreco worldstate frames in {mcap_path}")
+        self.robots: List[str] = []
+        for ws_env in self.worldstates:
+            for block in (ws_env.get("data") or {}).get("entities", []):
+                name = block.get("name")
+                if block.get("entity_type") == "robot" and name and name not in self.robots:
+                    self.robots.append(name)
+        if self.robot is None and self.robots:
+            self.robot = self.robots[0]
 
         gt_by_key: Dict[tuple, Dict[str, Any]] = {}
         for gt_name, env in gt_frames:
@@ -143,7 +161,7 @@ def convert_roboreco_mcap(
     mcap_path: str,
     out_dir: str,
     robot: Optional[str] = None,
-    fps: float = 30.0,
+    fps: Optional[float] = None,
     images_as_video: bool | str = "auto",
 ) -> Dict[str, Any]:
     """Convert a roboreco-v1 MCAP recording to a LeRobot v3.0 dataset directory.
@@ -152,9 +170,12 @@ def convert_roboreco_mcap(
         mcap_path: input roboreco-v1 recording (from pyrobosimulator).
         out_dir:   output LeRobot dataset directory (created if missing).
         robot:     primary robot name; inferred from ``/roboreco/gt/*`` when None.
-        fps:       dataset frame rate (default 30 Hz).
+        fps:       dataset frame rate; default derives it from the world-state
+                   step (median sim-time delta), so it matches the timestamps.
         images_as_video: True = encode MP4 video features; False = store raw RGB
-            as an ``rgb`` parquet feature. ``"auto"`` = video when ffmpeg on PATH.
+            as an ``rgb`` parquet feature. ``"auto"`` = video when ffmpeg is on
+            PATH and every camera has even width/height (an H.264 requirement),
+            else raw RGB. True with an odd-sized camera raises ``ValueError``.
 
     Returns:
         Report dict: ``path, frames, episodes, robot, features, images_mode, provenance``.
@@ -163,7 +184,7 @@ def convert_roboreco_mcap(
 
     session = _Session(mcap_path, robot=robot)
     if session.robot is None:
-        raise ValueError("no robot (neither requested nor /roboreco/gt/* channel)")
+        raise ValueError("no robot (none requested and no robot entity in the world state)")
     frames = session.frames
     n = len(frames)
     os.makedirs(out_dir, exist_ok=True)
@@ -180,7 +201,12 @@ def convert_roboreco_mcap(
                 ent_ids.append(eid)
                 if block.get("name"):
                     name_to_eid[block["name"]] = eid
-    primary_eid = next((e for e in ent_ids if ent_type[e] == "robot"), None)
+    primary_eid = name_to_eid.get(session.robot) or next(
+        (e for e in ent_ids if ent_type[e] == "robot"), None
+    )
+    eid_to_name = {eid: name for name, eid in name_to_eid.items()}
+    # camera feature keys: bare sensor id unless two robots share it
+    cam_keys = _camera_keys(session.sensor_names, session.robot)
 
     # --- features ---
     state = np.full((n, 10), np.nan, np.float32)
@@ -188,7 +214,9 @@ def convert_roboreco_mcap(
     obj3d = {eid: np.full((n, 3), np.nan, np.float32) for eid in ent_ids}
     gt_rows: Dict[tuple, np.ndarray] = {}  # (camera_key, eid) -> [n,4]
     timestamps = np.zeros(n, np.int64)
-    rgb_cams: Dict[str, List[np.ndarray]] = {}
+    rgb_cams: Dict[str, List[Optional[np.ndarray]]] = {}
+    image_age = {cam: np.full((n, 1), np.nan, np.float32) for cam in set(cam_keys.values())}
+    held: Dict[str, tuple] = {}  # cam -> (capture sim_time_s, pixels)
 
     for i, row in enumerate(frames):
         ws = row["worldstate"]
@@ -209,29 +237,38 @@ def convert_roboreco_mcap(
                 )
         for gt_name, record in (row["gt"] or {}).items():
             eid = name_to_eid.get(gt_name)
+            if eid is None:
+                continue
             obj3d_entry = obj3d.get(eid)
             if obj3d_entry is not None:
                 pos = record.get("position3d")
                 if pos:
                     obj3d_entry[i] = np.asarray(pos, np.float32)
             for cam_key, box in (record.get("bbox2d") or {}).items():
+                cam_key = _gt_view_key(cam_key, eid_to_name, cam_keys)
                 tgt = gt_rows.setdefault(
                     (cam_key, eid), np.full((n, 4), np.nan, np.float32)
                 )
                 if isinstance(box, (list, tuple)) and len(box) == 4:
                     tgt[i] = np.asarray(box, np.float32)
-        for sensor_name, data_row in (row["sensors"] or {}).items():
-            rgb = data_row.get("rgb")
+        t_now = float(ws.get("sim_time_s", 0.0))
+        if row["new_episode"]:
+            held.clear()  # never carry a frame across a scenario restart
+        for sensor_name in session.sensor_names:
+            cam = cam_keys[sensor_name]
+            rgb = (row["sensors"].get(sensor_name) or {}).get("rgb")
             if rgb:
-                cam = _camera_key(sensor_name, session.robot)
-                rgb_cams.setdefault(cam, []).append(_jpeg_pixels(rgb))
+                held[cam] = (t_now, _jpeg_pixels(rgb))
+            if cam in held:
+                image_age[cam][i, 0] = t_now - held[cam][0]
+            rgb_cams.setdefault(cam, []).append(held[cam][1] if cam in held else None)
 
     if primary_eid and n > 1:
         action[1:] = np.diff(obj3d[primary_eid], axis=0)
 
     # feature key: `annotations.gt.<ent_uuid>` when the recording has a single
-    # camera view; `annotations.gt.<cam_key>.<ent_uuid>` otherwise (cam_key =
-    # "<recording robot uuid>/<sensor_id>" from the recorder).
+    # camera view; `annotations.gt.<cam>.<ent_uuid>` otherwise, where <cam> is
+    # the same key as the matching `observation.images.<cam>` feature.
     cam_views = sorted({cam for cam, _e in gt_rows})
     gt_bbox: Dict[str, np.ndarray] = {
         (_e if len(cam_views) <= 1 else f"{_cam}.{_e}"): arr
@@ -243,8 +280,17 @@ def convert_roboreco_mcap(
         features.append(f"annotations.obj3d.{eid}")
     for key in gt_bbox:
         features.append(f"annotations.gt.{key}")
+    # cameras that never produced a frame carry no image feature
+    rgb_cams = {cam: rows for cam, rows in rgb_cams.items() if any(r is not None for r in rows)}
+    for cam, rows in rgb_cams.items():
+        first = next(r for r in rows if r is not None)
+        rgb_cams[cam] = [r if r is not None else np.zeros_like(first) for r in rows]
+    image_age = {cam: arr for cam, arr in image_age.items() if cam in rgb_cams}
     for cam in rgb_cams:
         features.append(f"observation.images.{cam}")
+        features.append(f"observation.image_age_s.{cam}")
+    if fps is None:
+        fps = _derive_fps(timestamps)
 
     images_mode, n_episodes = _write_dataset(
         out_dir=out_dir,
@@ -255,11 +301,14 @@ def convert_roboreco_mcap(
         ent_ids=ent_ids,
         gt_bbox=gt_bbox,
         rgb_cams=rgb_cams,
+        image_age=image_age,
+        robot_type=f"sim:{session.robot}",
         timestamps=timestamps,
         fps=fps,
         new_episode=[row["new_episode"] for row in frames],
         images_as_video=images_as_video,
         provenance_sync=_provenance_sync(session.provenance),
+        recording_clock=session.clock,
     )
 
     return {
@@ -271,6 +320,51 @@ def convert_roboreco_mcap(
         "images_mode": images_mode,
         "provenance": _provenance_sync(session.provenance),
     }
+
+
+def _camera_keys(sensor_names: List[str], primary_robot: Optional[str]) -> Dict[str, str]:
+    """Map ``/roboreco/sensors/<name>`` suffixes to unique camera feature keys.
+
+    ``robot_1/rgb_front`` -> ``rgb_front`` when no other robot has an
+    ``rgb_front``; otherwise ``robot_1.rgb_front`` (never merge two cameras).
+    """
+    short = {name: _camera_key(name, primary_robot) for name in sensor_names}
+    counts: Dict[str, int] = {}
+    for key in short.values():
+        counts[key] = counts.get(key, 0) + 1
+    out = {}
+    for name, key in short.items():
+        if counts[key] > 1:
+            robot = name.rsplit("/", 1)[0] if "/" in name else name
+            out[name] = f"{robot.replace('/', '.')}.{key}"
+        else:
+            out[name] = key
+    return out
+
+
+def _gt_view_key(view: str, eid_to_name: Dict[str, str], cam_keys: Dict[str, str]) -> str:
+    """GT view ``<robot entity_id>/<sensor_id>`` -> the matching camera key."""
+    robot_eid, _, sensor = view.rpartition("/")
+    robot_name = eid_to_name.get(robot_eid)
+    if robot_name is not None:
+        key = cam_keys.get(f"{robot_name}/{sensor}")
+        if key is not None:
+            return key
+        return f"{robot_name}.{sensor}" if any(
+            v.endswith(f".{sensor}") for v in cam_keys.values()
+        ) else sensor
+    return view.replace("/", ".")
+
+
+def _derive_fps(timestamps_ns: np.ndarray) -> float:
+    """Frame rate matching the recorded step (median positive sim-time delta)."""
+    if len(timestamps_ns) < 2:
+        return 30.0
+    dt = np.diff(timestamps_ns.astype(np.int64))
+    dt = dt[dt > 0]
+    if dt.size == 0:
+        return 30.0
+    return float(round(_NANO / float(np.median(dt)), 6))
 
 
 def _split_episodes(new_episode: List[bool]) -> List[int]:
@@ -297,11 +391,14 @@ def _write_dataset(
     ent_ids: List[str],
     gt_bbox: Dict[str, np.ndarray],
     rgb_cams: Dict[str, List[np.ndarray]],
+    image_age: Dict[str, np.ndarray],
+    robot_type: str,
     timestamps: np.ndarray,
     fps: float,
     new_episode: List[bool],
     images_as_video: bool | str,
     provenance_sync: Dict[str, Any],
+    recording_clock: Optional[Dict[str, Any]] = None,
 ) -> tuple[str, int]:
     """Write the LeRobot v3.0 layout (data + episodes + info + stats)."""
     import pyarrow as pa
@@ -315,8 +412,19 @@ def _write_dataset(
     total = len(new_episode)
 
     # ---- camera images: video vs raw-rgb fallback -------------------------
+    # H.264 needs even width/height; an odd-sized camera would make ffmpeg
+    # fail, and padding would silently change the declared image shape.
+    odd = sorted(
+        cam for cam, frames in rgb_cams.items()
+        if frames[0].shape[0] % 2 or frames[0].shape[1] % 2
+    )
     if images_as_video == "auto":
-        images_as_video = bool(shutil.which("ffmpeg"))
+        images_as_video = bool(shutil.which("ffmpeg")) and not odd
+    elif images_as_video and odd:
+        raise ValueError(
+            f"cameras {odd} have odd width/height; H.264 video needs even "
+            "dimensions (use images_as_video=False or 'auto' for raw RGB)"
+        )
     images_mode = "video" if images_as_video else "rgb"
     image_meta: Dict[str, dict] = {}
     for cam, frames in rgb_cams.items():
@@ -341,6 +449,8 @@ def _write_dataset(
         arrays[f"annotations.obj3d.{eid}"] = obj3d[eid]
     for key, arr in gt_bbox.items():
         arrays[f"annotations.gt.{key}"] = arr
+    for cam, arr in image_age.items():
+        arrays[f"observation.image_age_s.{cam}"] = arr
 
     columns: Dict[str, pa.Array] = {}
     for name, arr in arrays.items():
@@ -395,6 +505,7 @@ def _write_dataset(
     # ---- info.json ----------------------------------------------------------
     info: Dict[str, Any] = {
         "codebase_version": "v3.0",
+        "robot_type": robot_type,
         "fps": fps,
         "total_episodes": len(episode_lengths),
         "total_frames": total,
@@ -410,12 +521,18 @@ def _write_dataset(
         info["features"][f"annotations.obj3d.{eid}"] = {"dtype": "float32", "shape": [3]}
     for key in gt_bbox:
         info["features"][f"annotations.gt.{key}"] = {"dtype": "float32", "shape": [4]}
-    for cam, meta in (image_meta.items() if images_mode == "rgb" else ()):
+    for cam in image_age:
+        info["features"][f"observation.image_age_s.{cam}"] = {"dtype": "float32", "shape": [1]}
+    for cam, meta in image_meta.items():
         info["features"][f"observation.images.{cam}"] = {
-            "dtype": "rgb",
+            "dtype": "rgb" if images_mode == "rgb" else "video",
             "shape": meta["shape"],
         }
     info["dataset_provenance_sync"] = provenance_sync
+    if recording_clock:
+        # observation.timestamp_ns is sim time; wall time of a row is
+        # epoch_anchor_ns + observation.timestamp_ns (recording log-time clock)
+        info["recording_clock"] = recording_clock
     with open(out / "meta" / "info.json", "w") as fh:
         json.dump(info, fh, indent=2)
 
