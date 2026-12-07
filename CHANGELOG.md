@@ -4,6 +4,17 @@ All notable changes to PyRoboFrames are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-07
+
+### Added (robotics ecosystem)
+- `convert_roboreco_mcap()` / `RoboRecoLoader` (`roboreco-mcap` format): pyrobosimulator `roboreco-v1` recordings to LeRobot v3.0 with state/action, camera images (video or raw RGB), `annotations.gt.*` 2-D boxes, `annotations.obj3d.*` positions, `observation.timestamp_ns`, and provenance-v1 in `meta/info.json`.
+- `observation.image_age_s.<cam>` for cameras slower than the simulation step, and `recording_clock` (epoch anchor) in `meta/info.json`.
+
+### Fixed (robotics ecosystem)
+- Conversion of real simulator recordings: slow cameras, several robots sharing a sensor name, obstacle-first channel order and state-only recordings no longer crash or mislabel the robot.
+- fps is derived from the recorded step; `robot_type` and video features are declared in `meta/info.json`; provenance is passed through unchanged.
+- Video mode falls back to raw RGB in `auto` when a camera has odd width/height (H.264 needs even sizes).
+
 ### Added
 - Release workflow builds Linux, macOS, and Windows wheels plus an sdist and
   attaches them to the GitHub release.
