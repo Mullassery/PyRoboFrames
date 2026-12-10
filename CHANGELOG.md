@@ -271,7 +271,7 @@ All notable changes to PyRoboFrames are documented in this file.
   actual uploaded wheel (`pyroboframes-2.5.0-cp310-abi3-macosx_11_0_arm64.whl`, 38 KB)
   showed it contained no compiled extension and no Python source at all — just a
   `pyroboframes.pth` file whose only content was the absolute local path
-  `/Users/georgimullassery/PyRoboFrames/python`. That's the artifact `maturin develop`
+  `https://github.com/Mullassery/PyRoboFrames/blob/main/python`. That's the artifact `maturin develop`
   (editable-install mode) produces, not `maturin build` (a real, self-contained
   distributable wheel) — it appears the release was built with the former and uploaded as
   if it were the latter. `pip install pyroboframes` (any version resolving to `2.5.0`)

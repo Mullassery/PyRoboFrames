@@ -1,7 +1,7 @@
 # Security Vulnerability Audit - PyRoboFrames
 
 **Audit Date:** 2026-10-27
-**Repository:** /Users/georgimullassery/Desktop/Projects/PyRoboFrames
+**Repository:** https://github.com/Mullassery/PyRoboFrames
 **Total Findings:** 2
 
 ## Summary

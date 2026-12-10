@@ -7,7 +7,6 @@ import os
 
 import sys
 
-sys.path.insert(0, "/Users/georgimullassery/PyRoboFrames/python")
 
 import pyroboframes as prf
 
