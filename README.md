@@ -2,11 +2,20 @@
 
 **The fast path from robot recordings to training batches.** A Rust-backed dataloader for LeRobot v3.0 and friends — in-process video decode, zero-copy arrays, and one API for NumPy, PyTorch, JAX, and MLX.
 
-[![CI](../PyRoboFrames/actions/workflows/ci.yml/badge.svg)](../PyRoboFrames/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pyroboframes)](https://pypi.org/project/pyroboframes/)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/pyroboframes?logo=pypi&logoColor=white)](https://pypi.org/project/pyroboframes/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/pyroboframes?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pyroboframes)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pyroboframes?logo=python&logoColor=white)](https://pypi.org/project/pyroboframes/)
+[![License](https://img.shields.io/github/license/Mullassery/PyRoboFrames)](https://github.com/Mullassery/PyRoboFrames/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyRoboFrames/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mullassery/PyRoboFrames/actions/workflows/ci.yml)
 [![NVIDIA](https://img.shields.io/badge/NVIDIA-CUDA%20path%20experimental-76B900?logo=nvidia&logoColor=white)](#nvidia-ecosystem)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyRoboFrames?style=social)](https://github.com/Mullassery/PyRoboFrames/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyRoboFrames?style=social)](https://github.com/Mullassery/PyRoboFrames/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyRoboFrames)](https://github.com/Mullassery/PyRoboFrames/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyRoboFrames)](https://github.com/Mullassery/PyRoboFrames/issues)
+<!-- badges:end -->
 
 > **Why it exists:** robot-learning training loops stall on data loading, not model compute. PyRoboFrames moves dataset reading, temporal windowing, and camera decode into Rust, so a Python training loop gets aligned state/action/video batches without an `ffmpeg` subprocess per frame.
 
