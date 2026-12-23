@@ -180,6 +180,21 @@ mirrored into `meta/info.json` as `dataset_provenance_sync` (`schema_version`, `
 
 Released and in use, version **2.7.1**. 300+ Python tests (including deterministic HDF5/NetCDF ingest property tests) and 300+ Rust unit+integration tests at this revision. Two shipped incidents are disclosed rather than hidden: the v2.5.0 PyPI wheel was broken (no compiled extension; fixed in v2.5.1), and VideoToolbox hardware decode was dead code in every wheel before v2.5.0 (the Cargo feature was missing from the maturin features list; fixed in v2.5.0). `scripts/release.sh` now guards against the former. See [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for the solid-vs-rough breakdown.
 
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Reading LeRobot data, batches, NumPy output | **Well** | Rust and Python tests with small data sets | Very large data sets |
+| HDF5, NetCDF, MCAP, ROS 2 | **Well** | Python tests with real files, some damaged on purpose | No known gap |
+| PyTorch, MLX, JAX output | **Partly** | Python tests where the library is installed | Every version and device |
+| Video | **Partly** | VideoToolbox on a Mac, and FFmpeg | Many formats; long recordings |
+| Augmentation, compression, streaming, TensorFlow, RLDS | **Partly** | Less than half of the code | Errors and unusual input |
+| CUDA and CV-CUDA | **No** | No test | An NVIDIA machine |
+
+Last checked: 2026-12-23.
+
 ## For AI agents
 
 Canonical facts for automated tooling and coding agents:
