@@ -21,7 +21,7 @@
 //! }
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -231,12 +231,14 @@ pub(crate) fn write_all(
     // Accumulated metadata + stats for the dataset-level manifests.
     let mut topic_meta: Vec<Value> = Vec::new();
     let mut stats = serde_json::Map::new();
+    let mut used_stems = HashSet::new();
 
     for (topic, acc) in topics {
         if acc.rows.is_empty() {
             continue;
         }
-        let path = out_dir.join(format!("{}.parquet", sanitize(topic)));
+        let stem = unique_stem(&sanitize(topic), &mut used_stems);
+        let path = out_dir.join(format!("{stem}.parquet"));
         let infos = write_topic(&path, acc)?;
 
         // Column dtypes + per-topic numeric stats.
@@ -503,6 +505,22 @@ fn leaf_to_string(leaf: &Leaf) -> String {
 
 /// Turn a topic name into a filesystem-safe stem: non-alphanumerics become `_`, leading/trailing
 /// `_` trimmed (so `/joint_states` → `joint_states`). Empty results fall back to `topic`.
+/// `stem`, or `stem_2`, `stem_3`, … if a topic already took it. Sanitizing
+/// is lossy (`/robot/joint_states` and `/robot_joint_states` both become
+/// `robot_joint_states`), and without this the second topic overwrote the
+/// first file while metadata.json still listed both. Compared without case,
+/// since `Imu.parquet` and `imu.parquet` are one file on case-insensitive
+/// file systems (the macOS default).
+fn unique_stem(stem: &str, used: &mut HashSet<String>) -> String {
+    let mut candidate = stem.to_string();
+    let mut n = 2;
+    while !used.insert(candidate.to_lowercase()) {
+        candidate = format!("{stem}_{n}");
+        n += 1;
+    }
+    candidate
+}
+
 fn sanitize(topic: &str) -> String {
     let mapped: String = topic
         .chars()
@@ -913,5 +931,91 @@ mod tests {
             .downcast_ref::<arrow::array::Float64Array>()
             .unwrap();
         assert!(!extra.is_null(0) && extra.is_null(1));
+    }
+
+    #[test]
+    fn topics_that_sanitize_to_the_same_name_get_separate_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mcap_path = tmp.path().join("run.mcap");
+        {
+            let file = fs::File::create(&mcap_path).unwrap();
+            let mut writer = ::mcap::Writer::new(file).unwrap();
+            for (id, topic) in [
+                (1u16, "/robot/joint_states"),
+                (2, "/robot_joint_states"),
+                (3, "/IMU"),
+                (4, "/imu"),
+            ] {
+                let chan = Arc::new(::mcap::Channel {
+                    id,
+                    topic: topic.into(),
+                    schema: None,
+                    message_encoding: "json".into(),
+                    metadata: Map::new(),
+                });
+                let payload = format!(r#"{{"source":{id}}}"#).into_bytes();
+                writer
+                    .write(&::mcap::Message {
+                        channel: chan,
+                        sequence: 0,
+                        log_time: 1_000,
+                        publish_time: 1_000,
+                        data: Cow::Owned(payload),
+                    })
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+        }
+
+        let out = tmp.path().join("out");
+        let report = convert(&mcap_path, &out).unwrap();
+        assert_eq!(report.topics.len(), 4);
+        let mut paths: Vec<String> = report
+            .topics
+            .iter()
+            .map(|t| t.path.file_name().unwrap().to_string_lossy().to_lowercase())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 4, "two topics share a file: {paths:?}");
+
+        // Each file holds its own topic's data, and metadata.json agrees.
+        let metadata: Value =
+            serde_json::from_str(&fs::read_to_string(out.join("metadata.json")).unwrap()).unwrap();
+        for t in &report.topics {
+            let file = fs::File::open(&t.path).unwrap();
+            let batch = ParquetRecordBatchReaderBuilder::try_new(file)
+                .unwrap()
+                .build()
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            let source = batch
+                .column_by_name("source")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Float64Array>()
+                .unwrap()
+                .value(0);
+            let listed = metadata["topics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["topic"] == t.topic.as_str())
+                .unwrap();
+            assert_eq!(
+                listed["path"],
+                t.path.file_name().unwrap().to_str().unwrap()
+            );
+            let expected = match t.topic.as_str() {
+                "/robot/joint_states" => 1.0,
+                "/robot_joint_states" => 2.0,
+                "/IMU" => 3.0,
+                "/imu" => 4.0,
+                other => panic!("unexpected topic {other}"),
+            };
+            assert_eq!(source, expected, "{}", t.topic);
+        }
     }
 }
