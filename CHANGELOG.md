@@ -4,6 +4,8 @@ All notable changes to PyRoboFrames are documented in this file.
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-27
+
 ### Fixed
 - A damaged Parquet file of 108 bytes could make the reader reserve 2.7 GB, which
   ends the process where memory is short. `arrow` and `parquet` are now 60, which
@@ -12,8 +14,6 @@ All notable changes to PyRoboFrames are documented in this file.
 ### Changed
 - The `mcap_convert` fuzz target counts in CI again. It used to stop at a panic
   that `convert()` already turns into an error.
-
-## [2.8.0] - 2026-12-07
 
 ### Added (robotics ecosystem)
 - `convert_roboreco_mcap()` / `RoboRecoLoader` (`roboreco-mcap` format): pyrobosimulator `roboreco-v1` recordings to LeRobot v3.0 with state/action, camera images (video or raw RGB), `annotations.gt.*` 2-D boxes, `annotations.obj3d.*` positions, `observation.timestamp_ns`, and provenance-v1 in `meta/info.json`.

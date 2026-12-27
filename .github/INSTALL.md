@@ -9,22 +9,20 @@ pip install pyroboframes
 ## Requirements
 
 - Python 3.10+
-- **PyPI wheel:** macOS (Apple Silicon / arm64) only, currently.
-- **Linux x86_64/aarch64 and Windows x86_64:** CI builds and smoke-tests wheels as
-  artifacts, but they are not yet published to PyPI. Until then, install from the
-  source distribution — needs a Rust toolchain and, for the default `ffmpeg`
-  video-decode build feature, `ffmpeg`/`ffprobe` on `PATH` at build time.
+- **PyPI wheels:** macOS (Apple Silicon and Intel), Linux (x86_64 and aarch64, glibc 2.28
+  or newer) and Windows (x86_64). Other platforms build from source, which needs a Rust
+  toolchain and `ffmpeg`/`ffprobe` on `PATH`.
 
 ## Installation
 
-### macOS (Apple Silicon) — prebuilt wheel
+### Prebuilt wheel
 ```bash
 pip install pyroboframes
 ```
-`pip` picks up the prebuilt wheel automatically; no Rust toolchain needed. This wheel is
-built with the `videotoolbox` feature — real in-process hardware video decode.
+`pip` picks up the prebuilt wheel automatically; no Rust toolchain needed. The Apple
+Silicon wheel is built with the `videotoolbox` feature — real in-process hardware video decode.
 
-### Linux / Windows / Intel macOS — build from source
+### Other platforms — build from source
 ```bash
 # Rust toolchain (needed to compile the extension)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
