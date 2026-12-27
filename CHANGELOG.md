@@ -4,13 +4,15 @@ All notable changes to PyRoboFrames are documented in this file.
 
 ## [Unreleased]
 
-## [2.8.0] - 2026-12-27
-
 ### Fixed
 - SimReady/USD conversion no longer invents data. It wrote 0.0 for every joint position
   and black images for every camera. It now reads recorded joint state, and warns and
   leaves the feature out when the file has none. Datasets converted from USD by earlier
   versions should be converted again.
+
+## [2.8.0] - 2026-12-27
+
+### Fixed
 - A damaged Parquet file of 108 bytes could make the reader reserve 2.7 GB, which
   ends the process where memory is short. `arrow` and `parquet` are now 60, which
   check lengths against the size of the file.
