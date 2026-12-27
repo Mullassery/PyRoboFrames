@@ -4,6 +4,15 @@ All notable changes to PyRoboFrames are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A damaged Parquet file of 108 bytes could make the reader reserve 2.7 GB, which
+  ends the process where memory is short. `arrow` and `parquet` are now 60, which
+  check lengths against the size of the file.
+
+### Changed
+- The `mcap_convert` fuzz target counts in CI again. It used to stop at a panic
+  that `convert()` already turns into an error.
+
 ## [2.8.0] - 2026-12-07
 
 ### Added (robotics ecosystem)
