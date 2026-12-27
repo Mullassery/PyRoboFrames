@@ -173,7 +173,7 @@ mirrored into `meta/info.json` as `dataset_provenance_sync` (`schema_version`, `
 - **Not a true remote-streaming loader.** Cloud readers download to a local cache first.
 - **Video decode does not cover everything.** HEVC is limited to `hev1`-tagged files (not `hvc1`), the native path has no full B-frame reorder buffer, and AV1 uses software `dav1d` via subprocess.
 - **CUDA decode downloads frames to host memory** — not yet a zero-copy CUDA buffer handoff.
-- **`convert_mcap` has an open upstream crash** in `mcap` 0.25.0 on malformed input; it is isolated behind `catch_unwind` so callers get a clean error, but the fuzz smoke test cannot pass until upstream fixes it.
+- **`convert_mcap` depends on a parser that panics on some damaged files** (`mcap` 0.25.0). You get a clean error, not a crash, and CI fuzzes this on every change. For a damaged file the parser can also reserve up to 4 GB of address space without using it, which can fail where memory limits are strict.
 - **Not a general-purpose video toolkit** — scope is robot-learning episodic data.
 
 ## Project status
