@@ -67,7 +67,6 @@ Documentation = "https://github.com/Mullassery/PyRoboFrames#readme"
 "Bug Tracker" = "https://github.com/Mullassery/PyRoboFrames/issues"
 Changelog = "https://github.com/Mullassery/PyRoboFrames/releases"
 "Source Code" = "https://github.com/Mullassery/PyRoboFrames/tree/main"
-Discussions = "https://github.com/Mullassery/PyRoboFrames/discussions"
 
 [project.optional-dependencies]
 torchcodec = ["torchcodec>=0.2"]
