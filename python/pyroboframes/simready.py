@@ -355,33 +355,39 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
                     joint_prims.append(descendant)
             
             if joint_prims:
-                for t in time_range:
-                    joint_positions = []
-                    joint_velocities = []
-                    for joint_prim in joint_prims:
-                        joint = UsdPhysics.Joint(joint_prim)
-                        # Get drive or position
-                        # This is simplified - real implementation would need to handle
-                        # different joint types and drive APIs
-                        joint_positions.append(0.0)
-                        joint_velocities.append(0.0)
-                    
-                    if joint_positions:
-                        key = "observation.state"
-                        all_arrays.setdefault(key, []).append(np.array(joint_positions, dtype=np.float32))
-    
+                rows = [[_joint_position(j, t) for j in joint_prims] for t in time_range]
+                missing = sorted(
+                    {
+                        str(j.GetPath())
+                        for row in rows
+                        for j, value in zip(joint_prims, row)
+                        if value is None
+                    }
+                )
+                if missing:
+                    # A zero here would be indistinguishable from a real reading.
+                    report.warnings.append(
+                        f"{prim.GetPath()}: no recorded joint state for {', '.join(missing)}; "
+                        "observation.state was not written for this articulation."
+                    )
+                else:
+                    for row in rows:
+                        all_arrays.setdefault("observation.state", []).append(
+                            np.array(row, dtype=np.float32)
+                        )
+
     # Extract camera observations
     camera_count = 0
     for prim in stage.Traverse():
         if prim.IsA(UsdGeom.Camera):
             camera_count += 1
             camera_name = f"observation.images.camera{camera_count}"
-            # For recorded data, we'd need to read from rendered outputs
-            # For now, create placeholder or look for image data
-            for t in time_range:
-                # Placeholder - in real scenario would extract rendered frames
-                # or reference to video files
-                all_arrays.setdefault(camera_name, []).append(np.zeros(224 * 224 * 3, dtype=np.float32))
+            # USD stores the camera, not its rendered frames, so there are no
+            # pixels to convert. Say so instead of emitting black images.
+            report.warnings.append(
+                f"{camera_name}: camera {prim.GetPath()} has no recorded frames; "
+                "no image feature was written for it."
+            )
             report.artifacts_found.append(str(prim.GetPath()))
     
     # If no data extracted, add warnings
@@ -405,7 +411,8 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
     if not stacked_all:
         raise ValueError(
             "No valid features extracted from USD stage. "
-            "Check that the stage contains articulation or observation data."
+            "Check that the stage contains articulation or observation data. "
+            + " ".join(report.warnings)
         )
     
     os.makedirs(out_dir, exist_ok=True)
@@ -415,6 +422,22 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
     write_lerobot_dataset(out_dir, stacked_all, episode_lengths)
     report.episodes_converted = 1
     return report
+
+
+def _joint_position(joint_prim: Any, time_code: float) -> float | None:
+    """Recorded position of a joint, or ``None`` if the USD holds no state for it.
+
+    Reads ``PhysxSchema.JointStateAPI`` attributes by name, so PhysxSchema
+    itself is not needed. Drive targets are commands, not measurements, and are
+    deliberately not used as a substitute.
+    """
+    for axis in ("angular", "linear", "rotX", "rotY", "rotZ", "transX", "transY", "transZ"):
+        attr = joint_prim.GetAttribute(f"state:{axis}:physics:position")
+        if attr and attr.HasAuthoredValue():
+            value = attr.Get(time_code)
+            if value is not None:
+                return float(value)
+    return None
 
 
 def convert_simready(
