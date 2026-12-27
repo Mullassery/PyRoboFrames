@@ -9,7 +9,10 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| {
+// `convert()` turns a panic inside the third-party parser into an `Err`. The
+// hook libFuzzer installs aborts before that can happen, so drop it. A panic
+// that does leave `convert()` still ends the run.
+fuzz_target!(init: std::panic::set_hook(Box::new(|_| {})), |data: &[u8]| {
     let Ok(tmp) = tempfile::tempdir() else {
         return;
     };
