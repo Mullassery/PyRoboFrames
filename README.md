@@ -59,7 +59,7 @@ PyRoboFrames is **NVIDIA-optional by design**: the default install needs no CUDA
 |---|---|---|
 | CuPy / CV-CUDA transforms | **Experimental**, optional | GPU-accelerated image transforms with CPU fallbacks (`gpu_acceleration.py`, `cvcuda_transforms.py`). |
 | NVDEC / CUDA video decode | **Experimental**, hardware-unverified | Feature-gated Rust decode path. The code documents that functional verification is deferred to NVIDIA hardware; no zero-copy CUDA buffer handoff yet. |
-| Linux CUDA wheels | **Not published** | CI builds Linux/Windows wheels as artifacts; PyPI currently serves macOS arm64. |
+| Linux CUDA wheels | **Not published** | The Linux and Windows wheels on PyPI have no CUDA support. |
 | SANA-WM synthetic dataset ingestion | **Not integrated** | No SANA-WM loader, generator, or generated-video ingestion ships. Generated frames would need provenance before being treated as sensor data. |
 
 **The honest headline:** the best-tested hardware path today is Apple VideoToolbox on macOS arm64. NVIDIA users can install from source and opt into CUDA features, but should treat those paths as experimental until hardware verification lands.
@@ -122,7 +122,7 @@ This is a standalone helper; the native dataset pipeline remains VideoToolbox-fi
 pip install pyroboframes
 ```
 
-Installs a prebuilt PyPI wheel on **macOS arm64**; Linux/Windows wheels are CI artifacts today. On other platforms install from source (Rust toolchain; `ffmpeg`/`ffprobe` on `PATH` for the default build):
+Installs a prebuilt wheel on macOS (Apple Silicon and Intel), Linux (x86_64 and aarch64, glibc 2.28 or newer) and Windows (x86_64). On other platforms `pip` builds from source, which needs a Rust toolchain and `ffmpeg`/`ffprobe` on `PATH`:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -169,7 +169,7 @@ mirrored into `meta/info.json` as `dataset_provenance_sync` (`schema_version`, `
 
 ## What it is not
 
-- **PyPI wheels are macOS (Apple Silicon) only.** CI builds and smoke-tests Linux x86_64/aarch64 and Windows x86_64 wheels as artifacts, but they are not yet published to PyPI. Other platforms install from the source distribution and need a Rust toolchain (and, for the default build, `ffmpeg`/`ffprobe` on `PATH`).
+- **The PyPI wheels have no CUDA support.** They cover macOS, Linux and Windows; NVIDIA decode needs a build from source.
 - **Not a true remote-streaming loader.** Cloud readers download to a local cache first.
 - **Video decode does not cover everything.** HEVC is limited to `hev1`-tagged files (not `hvc1`), the native path has no full B-frame reorder buffer, and AV1 uses software `dav1d` via subprocess.
 - **CUDA decode downloads frames to host memory** — not yet a zero-copy CUDA buffer handoff.
@@ -178,7 +178,7 @@ mirrored into `meta/info.json` as `dataset_provenance_sync` (`schema_version`, `
 
 ## Project status
 
-Released and in use, version **2.7.1**. 300+ Python tests (including deterministic HDF5/NetCDF ingest property tests) and 300+ Rust unit+integration tests at this revision. Two shipped incidents are disclosed rather than hidden: the v2.5.0 PyPI wheel was broken (no compiled extension; fixed in v2.5.1), and VideoToolbox hardware decode was dead code in every wheel before v2.5.0 (the Cargo feature was missing from the maturin features list; fixed in v2.5.0). `scripts/release.sh` now guards against the former. See [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for the solid-vs-rough breakdown.
+Released and in use, version **2.8.0**. 300+ Python tests (including deterministic HDF5/NetCDF ingest property tests) and 300+ Rust unit+integration tests at this revision. Two shipped incidents are disclosed rather than hidden: the v2.5.0 PyPI wheel was broken (no compiled extension; fixed in v2.5.1), and VideoToolbox hardware decode was dead code in every wheel before v2.5.0 (the Cargo feature was missing from the maturin features list; fixed in v2.5.0). `scripts/release.sh` now guards against the former. See [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for the solid-vs-rough breakdown.
 
 ## What is tested
 
