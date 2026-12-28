@@ -56,7 +56,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from .lerobot import _feature_stats
+from .lerobot import _all_stats
 
 _NANO = 1_000_000_000
 
@@ -636,7 +636,7 @@ def _write_dataset(
         json.dump(info, fh, indent=2)
 
     # ---- stats.json (float32 tabular features only) --------------------------
-    stats = {name: _feature_stats(arr) for name, arr in arrays.items()}
+    stats = _all_stats(arrays)
     with open(out / "meta" / "stats.json", "w") as fh:
         json.dump(stats, fh, indent=2)
 

@@ -19,6 +19,20 @@ DATA_PATH = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
 VIDEO_PATH = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
 
 
+def _all_stats(arrays: dict[str, np.ndarray]) -> dict[str, dict]:
+    """Statistics per feature, for ``meta/stats.json``.
+
+    Rows with NaN or infinity (a hidden box, no GPS fix yet) are not counted: one of them would
+    turn every number into NaN, which JSON cannot hold. A feature with no other rows is left out.
+    """
+    stats = {}
+    for name, arr in arrays.items():
+        known = arr[np.isfinite(arr).reshape(len(arr), -1).all(axis=1)]
+        if len(known):
+            stats[name] = _feature_stats(known)
+    return stats
+
+
 def _feature_stats(arr: np.ndarray) -> dict:
     """Per-dimension mean/std/min/max + scalar count for a ``[N, D]`` feature."""
     return {
@@ -266,7 +280,7 @@ def _write_info(
 
 
 def _write_stats(path: str, arrays: dict[str, np.ndarray]) -> None:
-    stats = {name: _feature_stats(arr) for name, arr in arrays.items()}
+    stats = _all_stats(arrays)
     with open(os.path.join(path, "meta", "stats.json"), "w") as fh:
         json.dump(stats, fh, indent=2)
 

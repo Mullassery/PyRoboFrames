@@ -242,3 +242,22 @@ def test_hardware_report_comes_from_ffmpeg(monkeypatch):
     assert (found["nvdec"], found["vaapi"], found["videotoolbox"]) == (True, True, False)
     monkeypatch.setattr(shutil, "which", lambda _: None)
     assert prf_warnings.check_hardware_capabilities()["hardware_video_decode"] is None
+
+
+def test_stats_skip_missing_values_and_stay_valid_json(tmp_path):
+    import json
+
+    from pyroboframes.lerobot import _all_stats
+
+    nan = float("nan")
+    stats = _all_stats(
+        {
+            "box": np.array([[1.0, 2.0], [nan, nan], [3.0, 6.0]], np.float32),
+            "never_seen": np.full((3, 2), nan, np.float32),
+            "range": np.array([[1.0], [np.inf], [2.0]], np.float32),
+        }
+    )
+    json.dumps(stats, allow_nan=False)
+    assert stats["box"]["mean"] == [2.0, 4.0] and stats["box"]["count"] == 2
+    assert stats["range"]["max"] == [2.0]
+    assert "never_seen" not in stats

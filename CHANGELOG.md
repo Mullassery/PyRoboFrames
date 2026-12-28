@@ -24,6 +24,8 @@ All notable changes to PyRoboFrames are documented in this file.
 - `estimate_lucas_kanade` is now Lucas-Kanade and honours `window_size`; NaN where there is no
   texture. MLX resizing honours `interpolation`. `fuse_imu_with_vision` honours
   `stabilization_alpha`. `check_hardware_capabilities` asks ffmpeg instead of guessing.
+- `meta/stats.json` could contain `NaN`, which is not JSON, when a box was hidden in some frame.
+  Such rows are no longer counted.
 - Retry jitter was always zero.
 - `PointCloud` listed `.npy` as supported and then refused every file. It now reads arrays of
   points.
