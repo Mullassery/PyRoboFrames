@@ -81,12 +81,11 @@ class TestOpticalFlow:
         frame2 = np.zeros((100, 100, 3), dtype=np.uint8)
         frame2[42:62, 40:60] = 255  # Shifted down
 
-        flow = OpticalFlowEstimator._estimate_gradient_flow(frame1, frame2)
+        flow = OpticalFlowEstimator.estimate_lucas_kanade(frame1, frame2)
 
         assert flow.shape == (100, 100, 2)
-        # Motion should be detected in center
-        center_flow = flow[50, 50]
-        assert np.isfinite(center_flow).all()
+        # The corners of the square move down by two pixels
+        np.testing.assert_allclose(flow[41, 41], [0, 2], atol=0.3)
 
 
 class TestTemporalFilter:

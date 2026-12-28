@@ -1,16 +1,13 @@
 """Hugging Face Hub interop: download a ``LeRobotDataset`` so it can be opened locally.
 
-Supports full-download (``snapshot_download``) and partial-streaming (download only accessed
-episodes on-demand). Network-dependent, so it isn't exercised by the offline test suite.
+Downloads everything, or only the files that hold the episodes you name. Nothing is fetched
+later: opening an episode that was not downloaded is an error.
 """
 
 from __future__ import annotations
 
-import os
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from huggingface_hub import HfApi
+import json
+from pathlib import Path
 
 
 def download_lerobot_dataset(
@@ -21,39 +18,31 @@ def download_lerobot_dataset(
 ) -> str:
     """Download a LeRobot dataset from the Hugging Face Hub and return its local path.
 
-    By default, downloads the entire dataset (``snapshot_download``). If ``episodes`` is
-    specified, downloads only metadata + the given episode indices, streaming others on-demand.
-
-    Full download example::
+    Full download::
 
         import pyroboframes as prf
         local_path = prf.download_lerobot_dataset("lerobot/aloha_mobile_cabinet")
         ds = prf.RoboFrameDataset.from_path(local_path)
 
-    Partial download with on-demand streaming::
+    Only some episodes (their data and video files, which may hold neighbours too)::
 
-        # Download only episodes 0 and 1; others stream when accessed
         local_path = prf.download_lerobot_dataset(
-            "lerobot/aloha_mobile_cabinet",
-            episodes=[0, 1],
+            "lerobot/aloha_mobile_cabinet", episodes=[0, 1]
         )
-        ds = prf.RoboFrameDataset.from_path(local_path)
-        # Accessing episode 2 will download it on-demand
-        loader = ds.loader(episodes=[0, 1, 2])
+        loader = prf.RoboFrameDataset.from_path(local_path).loader(episodes=[0, 1])
 
     Args:
         repo_id: Hugging Face dataset repo (e.g., "lerobot/aloha_mobile_cabinet")
-        local_dir: Cache directory (default: HF cache at `~/.cache/huggingface/datasets/`)
-        revision: Git revision (default: "main")
-        episodes: List of episode indices to pre-download; others stream on-demand. None = full
-                  dataset. Requires `huggingface_hub >= 0.21.0`.
+        local_dir: Download here instead of the Hugging Face cache
+        revision: Git revision (default: the repo's default branch)
+        episodes: Episode indices to download. None = full dataset.
 
     Returns:
         Local path to the dataset (can be opened with :class:`pyroboframes.RoboFrameDataset`).
         Requires the optional ``huggingface_hub`` package (``pip install huggingface_hub``).
     """
     try:
-        from huggingface_hub import hf_hub_download, snapshot_download
+        from huggingface_hub import snapshot_download
     except (
         ImportError
     ) as exc:  # pragma: no cover - exercised only without the optional dep
@@ -84,88 +73,62 @@ def _download_lerobot_partial(
     local_dir: str | None = None,
     revision: str | None = None,
 ) -> str:
-    """Download only metadata + specific episodes from a LeRobot dataset, returning the root dir.
-
-    The dataset root is populated with:
-    - meta/ (always)
-    - data/chunk-*/file-*.parquet (only those containing the requested episodes)
-    - videos/ (only those containing the requested episodes)
-
-    Other episodes are fetched on-demand when accessed via the dataloader.
-    """
-    from huggingface_hub import hf_hub_download
-
-    revision = revision or "main"
-
-    if local_dir is None:
-        from huggingface_hub import HfFolder
-
-        cache_home = HfFolder.home()
-        local_dir = os.path.join(
-            cache_home, "datasets", repo_id.replace("/", "--"), revision
-        )
-
-    os.makedirs(local_dir, exist_ok=True)
-
-    hf_hub_download(
-        repo_id=repo_id,
-        filename="meta/info.json",
-        repo_type="dataset",
-        revision=revision,
-        local_dir=local_dir,
-    )
-
-    meta_episodes = hf_hub_download(
-        repo_id=repo_id,
-        filename="meta/episodes/chunk-000/file-000.parquet",
-        repo_type="dataset",
-        revision=revision,
-        local_dir=local_dir,
-    )
-
+    """Download ``meta/`` plus the data and video files holding ``episodes``."""
     import pyarrow.parquet as pq
+    from huggingface_hub import snapshot_download
 
-    ep_table = pq.read_table(meta_episodes)
-    ep_df = ep_table.to_pandas()
-
-    for ep_idx in episodes:
-        if ep_idx < 0 or ep_idx >= len(ep_df):
-            continue
-
-        ep_row = ep_df.iloc[ep_idx]
-        data_chunk = int(ep_row["data/chunk_index"])
-        data_file = int(ep_row["data/file_index"])
-
-        data_path = f"data/chunk-{data_chunk:03d}/file-{data_file:03d}.parquet"
-        hf_hub_download(
-            repo_id=repo_id,
-            filename=data_path,
-            repo_type="dataset",
-            revision=revision,
-            local_dir=local_dir,
+    def fetch(patterns: list[str]) -> Path:
+        return Path(
+            snapshot_download(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision=revision,
+                local_dir=local_dir,
+                allow_patterns=patterns,
+            )
         )
 
-        for cam_col in ep_df.columns:
-            if cam_col.startswith("videos/") and cam_col.endswith("/chunk_index"):
-                cam_key = cam_col.replace("/chunk_index", "")
-                vid_chunk = int(ep_row[f"{cam_key}/chunk_index"])
-                vid_file = int(ep_row[f"{cam_key}/file_index"])
-                vid_path = (
-                    f"videos/{cam_key}/chunk-{vid_chunk:03d}/file-{vid_file:03d}.mp4"
+    root = fetch(["meta/*"])
+    info = json.loads((root / "meta" / "info.json").read_text())
+    rows: dict[int, dict] = {}
+    for shard in sorted((root / "meta" / "episodes").rglob("*.parquet")):
+        # episode tables also carry per-episode statistics, which are not needed here
+        names = [
+            c
+            for c in pq.read_schema(shard).names
+            if c == "episode_index" or c.endswith(("/chunk_index", "/file_index"))
+        ]
+        for row in pq.read_table(shard, columns=names).to_pylist():
+            rows[row["episode_index"]] = row
+
+    unknown = sorted(set(episodes) - set(rows))
+    if unknown:
+        raise ValueError(f"{repo_id!r} has no episodes {unknown}; it has {len(rows)}")
+
+    files: set[str] = set()
+    for episode in episodes:
+        row = rows[episode]
+        files.add(
+            info["data_path"].format(
+                chunk_index=row["data/chunk_index"], file_index=row["data/file_index"]
+            )
+        )
+        for column in row:
+            if column.startswith("videos/") and column.endswith("/chunk_index"):
+                key = column[len("videos/") : -len("/chunk_index")]
+                files.add(
+                    info["video_path"].format(
+                        video_key=key,
+                        chunk_index=row[column],
+                        file_index=row[f"videos/{key}/file_index"],
+                    )
                 )
 
-                try:
-                    hf_hub_download(
-                        repo_id=repo_id,
-                        filename=vid_path,
-                        repo_type="dataset",
-                        revision=revision,
-                        local_dir=local_dir,
-                    )
-                except Exception:
-                    pass
-
-    return local_dir
+    root = fetch(sorted(files))
+    missing = [f for f in sorted(files) if not (root / f).is_file()]
+    if missing:
+        raise FileNotFoundError(f"{repo_id!r} lists these files but does not have them: {missing}")
+    return str(root)
 
 
 def from_huggingface_hub(
@@ -174,85 +137,56 @@ def from_huggingface_hub(
     revision: str = "main",
     trust_remote_code: bool = False,
 ) -> object:
-    """Load a robotics dataset from Hugging Face Hub as a RoboticsDataFrame.
-
-    Supports:
-    - LeRobot datasets (https://huggingface.co/lerobot)
-    - OpenROBOT datasets (https://huggingface.co/robot-learning)
-    - RLDS datasets with HF Hub integration
+    """Download a robotics dataset from the Hugging Face Hub and open it.
 
     Args:
         repo_id: HF Hub repo (e.g., "lerobot/aloha_mobile_cabinet")
-        cache_dir: Cache directory (default: ~/.cache/huggingface/datasets/)
+        cache_dir: Download here instead of the Hugging Face cache
         revision: Git revision (default: "main")
-        trust_remote_code: Allow loading custom code from the dataset repo
+        trust_remote_code: Ignored. Code from the repository is never run.
 
     Returns:
-        RoboticsDataFrame if multi-topic format, or RoboFrameDataset if single-topic LeRobot
-
-    Example:
-        >>> df = pyroboframes.from_huggingface_hub("lerobot/aloha_mobile_cabinet")
-        >>> aligned = df.align("/observation/images")
-        >>> df.slice(0, 100)
+        RoboFrameDataset for a LeRobot v3.0 repo (one with ``meta/info.json``), or
+        RoboticsDataFrame for a repo of per-topic Parquet files as written by
+        ``convert_mcap`` / ``RoboticsDataFrame.save``.
     """
     try:
-        from huggingface_hub import hf_hub_download, model_info
+        from huggingface_hub import HfApi, snapshot_download
     except ImportError as exc:
         raise ImportError(
             "from_huggingface_hub requires `huggingface_hub` "
             "(pip install huggingface_hub)"
         ) from exc
 
-    # Get repo metadata
     try:
-        info = model_info(repo_id, repo_type="dataset", revision=revision)
+        info = HfApi().dataset_info(repo_id, revision=revision)
     except Exception as exc:
         raise ValueError(
             f"Could not find dataset {repo_id!r} on Hugging Face Hub: {exc}"
         ) from exc
+    files = [sibling.rfilename for sibling in info.siblings or []]
 
-    # Detect dataset format
-    if "lerobot" in repo_id.lower() or any(
-        f.filename.startswith("meta/info.json") for f in info.siblings
-    ):
-        # LeRobot format
+    if "meta/info.json" in files:
         from . import RoboFrameDataset
 
-        local_path = download_lerobot_dataset(
-            repo_id=repo_id,
-            local_dir=cache_dir,
-            revision=revision,
+        return RoboFrameDataset.from_path(
+            download_lerobot_dataset(repo_id=repo_id, local_dir=cache_dir, revision=revision)
         )
-        return RoboFrameDataset.from_path(local_path)
 
-    # Try multi-topic format (MCAP/ROS2 converted)
-    if any(f.filename.endswith(".parquet") for f in info.siblings):
+    if any(f.endswith(".parquet") and "/" not in f for f in files):
         from . import RoboticsDataFrame
 
-        if cache_dir is None:
-            from huggingface_hub import HfFolder
-
-            cache_home = HfFolder.home()
-            cache_dir = os.path.join(
-                cache_home, "datasets", repo_id.replace("/", "--"), revision
+        return RoboticsDataFrame.from_converted(
+            snapshot_download(
+                repo_id=repo_id,
+                repo_type="dataset",
+                revision=revision,
+                local_dir=cache_dir,
+                allow_patterns=["*.parquet", "*.json"],
             )
-
-        os.makedirs(cache_dir, exist_ok=True)
-
-        # Download all Parquet files
-        for sibling in info.siblings:
-            if sibling.filename.endswith(".parquet"):
-                hf_hub_download(
-                    repo_id=repo_id,
-                    filename=sibling.filename,
-                    repo_type="dataset",
-                    revision=revision,
-                    local_dir=cache_dir,
-                )
-
-        return RoboticsDataFrame.from_converted(cache_dir)
+        )
 
     raise ValueError(
         f"Could not detect dataset format for {repo_id!r}. "
-        "Expected LeRobot or multi-topic Parquet format."
+        "Expected meta/info.json (LeRobot) or per-topic Parquet files at the top level."
     )

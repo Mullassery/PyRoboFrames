@@ -238,7 +238,7 @@ This is expected:
 - HEVC: 3-10 minutes per 1000 frames (slower, expected)
 - AV1: 30-60 minutes per 1000 frames (very slow, expected)
 
-If you have an NVIDIA GPU, hardware encoding is ~10x faster:
+If you have an NVIDIA GPU, hardware encoding is usually much faster:
 - Install: `pip install nvidia-cuda-toolkit`
 - FFmpeg will auto-detect and use `hevc_nvenc` or `h264_nvenc`
 

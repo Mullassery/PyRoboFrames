@@ -46,6 +46,16 @@ pub struct RetryPolicy {
     config: RetryConfig,
 }
 
+/// Uniform in `[0, 1)`, different per call and per process, so that clients that failed together
+/// do not all retry together.
+fn random_fraction() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    let seed = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    (crate::rng::SplitMix64::new(seed).next_u64() >> 11) as f64 / (1u64 << 53) as f64
+}
+
 impl RetryPolicy {
     pub fn new(config: RetryConfig) -> Self {
         RetryPolicy { config }
@@ -58,7 +68,7 @@ impl RetryPolicy {
 
         // Add jitter
         let jitter = base * self.config.jitter_factor;
-        let backoff_ms = base + (rand::random::<f64>() * jitter);
+        let backoff_ms = base + (random_fraction() * jitter);
 
         Duration::from_millis(backoff_ms as u64)
     }
@@ -323,6 +333,21 @@ mod tests {
     }
 
     #[test]
+    fn test_backoff_jitter_varies_within_its_range() {
+        let policy = RetryPolicy::new(RetryConfig {
+            initial_backoff_ms: 100_000,
+            max_backoff_ms: 100_000,
+            jitter_factor: 0.1,
+            ..RetryConfig::default()
+        });
+        let waits: Vec<u128> = (0..20)
+            .map(|_| policy.calculate_backoff(0).as_millis())
+            .collect();
+        assert!(waits.iter().all(|w| (100_000..110_000).contains(w)));
+        assert!(waits.iter().any(|w| *w != waits[0]), "no jitter: {waits:?}");
+    }
+
+    #[test]
     fn test_bulkhead_pattern() {
         let mut bulkhead = BulkheadPattern::new(3, 10);
 
@@ -345,15 +370,5 @@ mod tests {
 
         let utilization = bulkhead.get_utilization();
         assert!((utilization - 0.5).abs() < 0.01);
-    }
-}
-
-// Mock rand module for testing
-mod rand {
-    pub fn random<T>() -> T
-    where
-        T: Default,
-    {
-        T::default()
     }
 }

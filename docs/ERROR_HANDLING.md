@@ -325,5 +325,4 @@ fn test_resilience_under_load() {
 ## See Also
 
 - [PERFORMANCE_OPTIMIZATION.md](./PERFORMANCE_OPTIMIZATION.md) - Caching and performance
-- [MCP_TOOLS_API.md](./MCP_TOOLS_API.md) - Dataset introspection
 - [ARCHITECTURE.md](./ARCHITECTURE.md) - System design

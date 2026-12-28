@@ -25,7 +25,7 @@ This analysis compares PyRoboFrames against direct competitors in the dataloader
 | LeRobot native | CPU (torchvision) | All | ❌ CPU only | ✅ Stable |
 | Robo-DM | CPU + optional GPU | Linux only | ? Unclear | ⏳ Research |
 
-**Real-world impact:** On M3 MacBook, hardware decode saves 60% power vs. CPU. On RTX 4090, NVDEC gives 10× faster than CPU decode.
+Power use and NVDEC speed have not been measured in this project.
 
 ### 2. Multi-Format Dataset Support
 

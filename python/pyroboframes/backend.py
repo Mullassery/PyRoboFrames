@@ -11,7 +11,7 @@ rather than by editing code. Resolution order for ``device="auto"``:
 **Zero-copy MLX path (pending mlx#2855):** On Apple Silicon with MLX, decoded video frames
 are currently transferred via NumPy buffer protocol (low-copy via unified memory, not zero-copy).
 Once MLX gains IOSurface/CVPixelBuffer direct initialization support, VideoToolbox-decoded
-frames will pass directly to MLX arrays with zero copies — a ~3× speedup on the decode path.
+frames will pass directly to MLX arrays with zero copies.
 """
 
 from __future__ import annotations

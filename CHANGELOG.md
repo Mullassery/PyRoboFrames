@@ -4,6 +4,40 @@ All notable changes to PyRoboFrames are documented in this file.
 
 ## [Unreleased]
 
+### Fixed (made-up or lost data)
+- Recordings converted with camera video could not be opened by `RoboFrameDataset`: the video
+  files and columns were named after the camera alone. They now use the feature name
+  (`observation.images.<camera>`), as LeRobot does. Convert older ones again.
+- Two episodes of one scenario in a recording no longer share the second one's sensor data and
+  ground truth, and the jump back to the start is no longer written as an action.
+- `load_dataset` on a LeRobot directory failed on import. It now reads episodes and frames.
+- The SimReady loader returned empty lists and hid errors. It now returns what the stage contains.
+- `DatasetVersion.append` overwrote or failed instead of appending. It now adds the episodes of
+  another LeRobot dataset, video included, and later versions build on the current one.
+- `DeltaEncoder` lost the first value; quantized compression overflowed. Both now restore the
+  shape and type they were given.
+- RLDS: images become video instead of vanishing, everything skipped is named in the report,
+  and `to_robotics_dataframe` returns the steps instead of nothing.
+- `download_lerobot_dataset(episodes=...)` asked for video paths that do not exist and hid the
+  failure; `from_huggingface_hub` failed on current `huggingface_hub`. Nothing was ever streamed
+  on demand, so that promise is gone.
+- `estimate_lucas_kanade` is now Lucas-Kanade and honours `window_size`; NaN where there is no
+  texture. MLX resizing honours `interpolation`. `fuse_imu_with_vision` honours
+  `stabilization_alpha`. `check_hardware_capabilities` asks ffmpeg instead of guessing.
+- Retry jitter was always zero.
+- `PointCloud` listed `.npy` as supported and then refused every file. It now reads arrays of
+  points.
+- "10× faster" and similar claims that nobody measured are gone from the docs and examples.
+- Performance figures in `docs/PERFORMANCE_OPTIMIZATION.md` that no benchmark backed are gone.
+
+### Added
+- Recordings: IMU, GPS, depth and thermal columns, and the LeRobot index columns. LiDAR scans
+  vary in size and are listed under `skipped_sensors`.
+- `write_lerobot_dataset(videos=...)`.
+
+### Removed
+- The Rust `MCPTools`, which returned fixed values for any dataset name, with its docs and tests.
+
 ## [2.8.0] - 2026-12-27
 
 ### Fixed

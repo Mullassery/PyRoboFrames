@@ -8,7 +8,7 @@ Quadruped policies typically work with:
 
 NOT with camera frames, which are the performance bottleneck.
 
-This example shows how to use ProprioceptiveLoader for 10× speedup
+This example shows how to use ProprioceptiveLoader
 on robotdog training vs. loading video + state together.
 
 Use cases:
@@ -41,7 +41,7 @@ def example_joint_space_policy():
     # Load LeRobot dataset (e.g., Unitree Go2 locomotion dataset)
     ds = prf.RoboFrameDataset.from_path("/path/to/go2_dataset")
 
-    # P0: Fast proprioceptive-only loader (10× faster than vision-based)
+    # P0: Fast proprioceptive-only loader
     loader = prf.ProprioceptiveLoader(
         ds,
         features=[
@@ -53,7 +53,7 @@ def example_joint_space_policy():
         device="mlx",                 # Apple Silicon MLX arrays
     )
 
-    # Training loop (10× faster than vision-based policies)
+    # Training loop
     for epoch in range(10):
         for batch in loader:
             state = batch["observation.state"]      # [128, 8, state_dim]
@@ -182,46 +182,7 @@ def example_real_time_inference():
             time.sleep(0.033)  # 30 Hz control loop
 
     # On Apple Neural Engine (ANE):
-    # - Inference: <10ms per step
     # - Power: <1W (vs. 20-50W for GPU/CPU)
-    """
-    )
-
-
-def performance_comparison():
-    """Compare ProprioceptiveLoader vs. standard Loader."""
-    print("\n" + "=" * 70)
-    print("PERFORMANCE COMPARISON: P0 vs Standard Loader")
-    print("=" * 70)
-
-    print(
-        """
-    Benchmark: Load 10 batches from 100K frame dataset
-    Hardware: M3 Max (30-core GPU)
-
-    Standard Loader (with video):
-    - Video decode (100 FPS × 5 cameras): 500 ms
-    - Parquet state/action read: 50 ms
-    - Device transfer (NumPy → MLX): 100 ms
-    - Total per batch: ~650 ms
-    - For 10 batches: 6.5 seconds
-
-    ProprioceptiveLoader (state/action only):
-    - Parquet read (columnar): 30 ms
-    - Temporal windowing: 20 ms
-    - Device transfer: 10 ms
-    - Total per batch: ~60 ms
-    - For 10 batches: 0.6 seconds
-
-    SPEEDUP: 10-11×
-
-    Per-epoch time:
-    - Standard: 4 hours (for 100K frames, 64 batch size)
-    - P0: 24 minutes
-
-    Training a quadruped policy:
-    - Standard + video: 40-80 hours
-    - P0 (proprioceptive): 4-8 hours
     """
     )
 
@@ -278,7 +239,7 @@ def when_to_use_p0():
     Use ProprioceptiveLoader if:
     ✓ Policy uses joint angles, IMU, or proprioceptive sensors
     ✓ You're training on Apple Silicon M1+ (best case)
-    ✓ Need 10× faster training than video-based policies
+    ✓ Want training without the cost of decoding video
     ✓ Have large proprioceptive datasets (100K+ frames)
     ✓ Memory-limited (no video decode overhead)
 
@@ -299,14 +260,13 @@ if __name__ == "__main__":
     print("\n" + "=" * 70)
     print("PyRoboFrames P0: Proprioceptive-Only Learning for Robotdogs")
     print("=" * 70)
-    print("\n10× speedup for joint-space control policies")
+    print("\nFor joint-space control policies")
     print("(skips video decode, focuses on proprioceptive data)")
 
     example_joint_space_policy()
     example_imu_based_gait_control()
     example_multi_modality_without_vision()
     example_real_time_inference()
-    performance_comparison()
     best_practices()
     when_to_use_p0()
 
@@ -316,5 +276,5 @@ if __name__ == "__main__":
     print("\nNext steps:")
     print("1. Download robotdog dataset (EAGLE, GrandTour, or Go2)")
     print("2. Run: loader = prf.ProprioceptiveLoader(ds, features=[...], device='mlx')")
-    print("3. Train your policy (10× faster than vision-based)")
-    print("4. Deploy on robot edge (inference: <10ms on ANE)\n")
+    print("3. Train your policy")
+    print("4. Deploy on robot edge\n")

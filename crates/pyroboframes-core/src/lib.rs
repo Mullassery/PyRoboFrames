@@ -24,7 +24,6 @@ pub mod info;
 pub mod intelligence;
 pub mod loader;
 pub mod mcap;
-pub mod mcp;
 pub mod metrics;
 pub mod models;
 pub mod pipeline;

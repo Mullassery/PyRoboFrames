@@ -82,39 +82,45 @@ def warn_temporal_window_edge_cases() -> None:
 
 def check_hardware_capabilities() -> dict:
     """
-    Check available hardware capabilities.
+    Ask the installed ``ffmpeg`` which hardware decoders it was built with.
+
+    A listed method can still fail at run time, for example without a GPU
+    driver, so treat this as "may work", not as proof.
 
     Returns:
-        dict with capability flags
+        dict with ``platform``, ``ffmpeg`` (found on PATH) and one flag per
+        method. The flags are None when there is no ffmpeg to ask.
     """
-    capabilities = {
-        "hardware_video_decode": False,
-        "videotoolbox": False,  # macOS
-        "nvdec": False,  # NVIDIA
-        "vaapi": False,  # Intel/AMD on Linux
-        "platform": "",
+    import platform
+    import shutil
+    import subprocess
+
+    capabilities: dict = {
+        "platform": platform.system(),
+        "ffmpeg": False,
+        "hardware_video_decode": None,
+        "videotoolbox": None,  # macOS
+        "nvdec": None,  # NVIDIA
+        "vaapi": None,  # Intel/AMD on Linux
     }
 
-    import platform
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return capabilities
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-hwaccels"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("could not run ffmpeg -hwaccels: %s", exc)
+        return capabilities
 
-    capabilities["platform"] = platform.system()
-
-    # Check VideoToolbox (macOS)
-    if capabilities["platform"] == "Darwin":
-        try:
-            import native_module  # Would be platform-specific
-
-            capabilities["videotoolbox"] = True
-            capabilities["hardware_video_decode"] = True
-        except ImportError:
-            logger.debug("VideoToolbox not available")
-
-    # Check NVDEC (NVIDIA)
-    if capabilities["platform"] == "Linux":
-        try:
-            # Would check for CUDA/NVDEC
-            capabilities["hardware_video_decode"] = False  # Placeholder
-        except Exception:
-            pass
-
+    methods = {line.strip() for line in result.stdout.splitlines()[1:]}
+    capabilities["ffmpeg"] = True
+    capabilities["videotoolbox"] = "videotoolbox" in methods
+    capabilities["nvdec"] = bool({"cuda", "nvdec"} & methods)
+    capabilities["vaapi"] = "vaapi" in methods
+    capabilities["hardware_video_decode"] = any(
+        capabilities[k] for k in ("videotoolbox", "nvdec", "vaapi")
+    )
     return capabilities
