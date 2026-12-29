@@ -362,38 +362,38 @@ def _extract_from_usd(
     time_range = _time_codes(stage)
     
     all_arrays: dict[str, list[np.ndarray]] = {}
-    
+
     # Extract joint states from articulations
+    robots = []
     for prim in stage.Traverse():
         if prim.HasAPI(UsdPhysics.ArticulationRootAPI):
-            articulation = UsdPhysics.ArticulationRootAPI(prim)
-            # Find joints
-            joint_prims = []
-            for descendant in Usd.PrimRange(prim):
-                if descendant.IsA(UsdPhysics.Joint):
-                    joint_prims.append(descendant)
-            
+            # A fixed joint does not move, so it has no position to record.
+            joint_prims = [
+                d
+                for d in Usd.PrimRange(prim)
+                if d.IsA(UsdPhysics.Joint) and not d.IsA(UsdPhysics.FixedJoint)
+            ]
             if joint_prims:
-                rows = [[_joint_position(j, t) for j in joint_prims] for t in time_range]
-                missing = sorted(
-                    {
-                        str(j.GetPath())
-                        for row in rows
-                        for j, value in zip(joint_prims, row)
-                        if value is None
-                    }
-                )
-                if missing:
-                    # A zero here would be indistinguishable from a real reading.
-                    report.warnings.append(
-                        f"{prim.GetPath()}: no recorded joint state for {', '.join(missing)}; "
-                        "observation.state was not written for this articulation."
-                    )
-                else:
-                    for row in rows:
-                        all_arrays.setdefault("observation.state", []).append(
-                            np.array(row, dtype=np.float32)
-                        )
+                robots.append((prim, joint_prims))
+
+    for key, (prim, joint_prims) in zip(_state_keys([r for r, _ in robots]), robots):
+        rows = [[_joint_position(j, t) for j in joint_prims] for t in time_range]
+        missing = sorted(
+            {
+                str(j.GetPath())
+                for row in rows
+                for j, value in zip(joint_prims, row)
+                if value is None
+            }
+        )
+        if missing:
+            # A zero here would be indistinguishable from a real reading.
+            report.warnings.append(
+                f"{prim.GetPath()}: no recorded joint state for {', '.join(missing)}; "
+                f"{key} was not written for this articulation."
+            )
+        else:
+            all_arrays[key] = [np.array(row, dtype=np.float32) for row in rows]
 
     # Extract camera observations
     camera_count = 0
@@ -451,6 +451,20 @@ def _write_lerobot_layout_from_usd(
     return report
 
 
+def _state_keys(robots: list[Any]) -> list[str]:
+    """Feature name for each robot's joint positions.
+
+    A single robot is ``observation.state``. Several are told apart by prim name
+    (``observation.state.robot_1``), or by full path if two share a name.
+    """
+    if len(robots) == 1:
+        return ["observation.state"]
+    names = [prim.GetName() for prim in robots]
+    if len(set(names)) < len(names):
+        names = [str(prim.GetPath()).strip("/").replace("/", ".") for prim in robots]
+    return [f"observation.state.{name}" for name in names]
+
+
 def _joint_position(joint_prim: Any, time_code: float) -> float | None:
     """Recorded position of a joint, or ``None`` if the USD holds no state for it.
 
@@ -477,6 +491,9 @@ def convert_simready(
     fps: Optional[float] = None,
 ) -> SimReadyConversionReport:
     """Convert a SimReady/USD file or directory to LeRobot v3.0 format.
+
+    Joint positions become ``observation.state``. With several robots in the file, each
+    gets its own feature named after it, such as ``observation.state.robot_1``.
 
     Args:
         usd_path: Path to USD file (.usd, .usda, .usdc, .usdz) or directory.

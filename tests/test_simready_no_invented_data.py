@@ -121,3 +121,70 @@ def test_dataframe_holds_the_recorded_joints(tmp_path):
     np.testing.assert_allclose(topic.column("data[0]"), [1.5, 2.5, 3.5])
     assert list(topic.column("log_time")) == [0, 20_000_000, 40_000_000]
     assert frame.metadata["fps"] == 50
+
+
+def _robots(path, robots):
+    """A stage with a robot per ``{prim path: joints}``; a joint is its positions, or None."""
+    stage = Usd.Stage.CreateNew(str(path))
+    stage.SetStartTimeCode(0)
+    stage.SetEndTimeCode(2)
+    stage.SetTimeCodesPerSecond(50)
+    for robot, joints in robots.items():
+        UsdPhysics.ArticulationRootAPI.Apply(UsdGeom.Xform.Define(stage, robot).GetPrim())
+        for i, positions in enumerate(joints):
+            joint = UsdPhysics.RevoluteJoint.Define(stage, f"{robot}/joint_{i}").GetPrim()
+            if positions is not None:
+                name = "state:angular:physics:position"
+                attr = joint.CreateAttribute(name, Sdf.ValueTypeNames.Float)
+                for t, value in enumerate(positions):
+                    attr.Set(value, t)
+    stage.GetRootLayer().Save()
+    return str(path)
+
+
+def test_each_robot_gets_its_own_feature(tmp_path):
+    import pyarrow.parquet as pq
+    from pyroboframes import RoboFrameDataset
+    from pyroboframes.simready import SimReadyDataset
+
+    # Different joint counts: the robots cannot share one column.
+    path = _robots(
+        tmp_path / "a.usda",
+        {"/robot_1": [[1, 2, 3]], "/robot_2": [[4, 5, 6], [7, 8, 9]]},
+    )
+    report = convert_simready(path, str(tmp_path / "out"))
+    assert report.features_extracted == ["observation.state.robot_1", "observation.state.robot_2"]
+
+    table = pq.read_table(next((tmp_path / "out/data").rglob("*.parquet")))
+    assert table["observation.state.robot_1"].to_pylist() == [[1], [2], [3]]
+    assert table["observation.state.robot_2"].to_pylist() == [[4, 7], [5, 8], [6, 9]]
+    assert "frames=3" in repr(RoboFrameDataset.from_path(str(tmp_path / "out")))
+
+    frame = SimReadyDataset.from_path(path).to_robotics_dataframe()
+    np.testing.assert_allclose(frame["observation.state.robot_2"].column("data[1]"), [7, 8, 9])
+
+
+def test_robots_with_the_same_name_are_told_apart_by_path(tmp_path):
+    path = _robots(tmp_path / "a.usda", {"/left/arm": [[1, 2, 3]], "/right/arm": [[4, 5, 6]]})
+    report = convert_simready(path, str(tmp_path / "out"))
+    assert report.features_extracted == [
+        "observation.state.left.arm",
+        "observation.state.right.arm",
+    ]
+
+
+def test_a_robot_without_recordings_does_not_rename_or_hide_the_other(tmp_path):
+    path = _robots(tmp_path / "a.usda", {"/robot_1": [[1, 2, 3]], "/robot_2": [None]})
+    report = convert_simready(path, str(tmp_path / "out"))
+    assert report.features_extracted == ["observation.state.robot_1"]
+    assert any("observation.state.robot_2 was not written" in w for w in report.warnings)
+
+
+def test_a_fixed_joint_does_not_hide_the_moving_ones(tmp_path):
+    path = _robots(tmp_path / "a.usda", {"/robot": [[1, 2, 3]]})
+    stage = Usd.Stage.Open(path)
+    UsdPhysics.FixedJoint.Define(stage, "/robot/mount")
+    stage.GetRootLayer().Save()
+    report = convert_simready(path, str(tmp_path / "out"))
+    assert report.features_extracted == ["observation.state"]
+    assert not report.warnings

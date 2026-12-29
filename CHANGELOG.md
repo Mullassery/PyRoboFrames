@@ -13,6 +13,8 @@ All notable changes to PyRoboFrames are documented in this file.
   the file's `timeCodesPerSecond`, or the `fps` you pass.
 - `to_robotics_dataframe()` was always empty for SimReady, HDF5 and NetCDF files. It now returns
   the recorded data.
+- SimReady/USD conversion left out a robot's recorded joints if it also had a fixed joint, which
+  has no position. Fixed joints are now ignored.
 - HDF5 and NetCDF conversion wrote 30 fps whatever the file said. `fps` can now be given; if not,
   robomimic's `control_freq` or the NetCDF time coordinate is used. 30 is assumed only when the
   file states nothing, with a warning.
@@ -48,6 +50,8 @@ All notable changes to PyRoboFrames are documented in this file.
 - Recordings: IMU, GPS, depth and thermal columns, and the LeRobot index columns. LiDAR scans
   vary in size and are listed under `skipped_sensors`.
 - `write_lerobot_dataset(videos=...)`.
+- SimReady/USD files with several robots, which failed to convert. Each robot gets its own feature,
+  such as `observation.state.robot_1`. Files with one robot still use `observation.state`.
 
 ### Removed
 - The Rust `MCPTools`, which returned fixed values for any dataset name, with its docs and tests.
