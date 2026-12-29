@@ -72,3 +72,52 @@ def test_inspect_a_stage_without_a_time_range(tmp_path):
     UsdGeom.Xform.Define(stage, "/Prop")
     stage.GetRootLayer().Save()
     assert SimReadyDataset.from_path(path).inspect()["time_codes_in_range"] == [0.0]
+
+
+def _rated_stage(path, **rates):
+    stage, _joint = _stage(path, positions=[1.5, 2.5, 3.5])
+    if "playback" in rates:
+        stage.SetFramesPerSecond(rates["playback"])
+    if "time_codes" in rates:
+        stage.SetTimeCodesPerSecond(rates["time_codes"])
+    stage.GetRootLayer().Save()
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "rates, asked, expected",
+    [
+        ({"playback": 25}, None, 25),
+        ({"playback": 30, "time_codes": 60}, None, 60),
+        ({"time_codes": 60}, 50, 50),
+        ({}, None, 24),  # what USD defines for a file that states no rate
+    ],
+)
+def test_frame_rate_comes_from_the_file_or_the_caller(tmp_path, rates, asked, expected):
+    import json
+
+    from pyroboframes.simready import SimReadyDataset
+
+    path = _rated_stage(tmp_path / "a.usda", **rates)
+    report = convert_simready(path, str(tmp_path / "out"), fps=asked)
+    assert json.loads((tmp_path / "out/meta/info.json").read_text())["fps"] == expected
+    assert SimReadyDataset.from_path(path, fps=asked).inspect()["fps"] == expected
+    assert any("frame rate" in w for w in report.warnings) == (not rates and asked is None)
+
+
+def test_impossible_frame_rate_is_refused(tmp_path):
+    path = _rated_stage(tmp_path / "a.usda")
+    with pytest.raises(ValueError, match="fps must be"):
+        convert_simready(path, str(tmp_path / "out"), fps=0)
+    assert not (tmp_path / "out").exists()
+
+
+def test_dataframe_holds_the_recorded_joints(tmp_path):
+    from pyroboframes.simready import SimReadyDataset
+
+    path = _rated_stage(tmp_path / "a.usda", time_codes=50)
+    frame = SimReadyDataset.from_path(path).to_robotics_dataframe()
+    topic = frame["observation.state"]
+    np.testing.assert_allclose(topic.column("data[0]"), [1.5, 2.5, 3.5])
+    assert list(topic.column("log_time")) == [0, 20_000_000, 40_000_000]
+    assert frame.metadata["fps"] == 50

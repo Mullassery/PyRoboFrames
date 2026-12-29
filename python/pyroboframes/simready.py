@@ -247,12 +247,8 @@ class SimReadyDataset:
             if prim.IsA(UsdPhysics.Joint):
                 joints.append(str(prim.GetPath()))
         
-        fps = self.fps_override
-        if fps is None:
-            fps = stage.GetFramesPerSecond()
-            if fps == 0:
-                fps = 30.0
-        
+        fps = _frame_rate(stage, self.fps_override)
+
         return {
             "path": self.path,
             "stage_id": stage.GetRootLayer().identifier,
@@ -289,19 +285,31 @@ class SimReadyDataset:
         return 1
 
     def to_robotics_dataframe(self):
-        """Load as a RoboticsDataFrame for quick analysis."""
+        """Load as a RoboticsDataFrame for quick analysis.
+
+        Each feature becomes a topic with columns ``data[0]``, ``data[1]``, ...;
+        ``log_time`` is nanoseconds since the first frame.
+        """
         import pyarrow as pa
-        import tempfile
 
-        from .dataframe import RoboticsDataFrame
+        from .dataframe import RoboticsDataFrame, TopicFrame
 
-        with tempfile.TemporaryDirectory() as tmp:
-            report = _write_lerobot_layout_from_usd(self.path, tmp)
-            return RoboticsDataFrame.from_converted(tmp)
+        report = SimReadyConversionReport()
+        arrays, fps, n_frames = _extract_from_usd(self.path, report, self.fps_override)
+        log_time = pa.array(np.rint(np.arange(n_frames) * 1e9 / fps).astype(np.int64))
+        frames = {}
+        for key, values in arrays.items():
+            columns = {"log_time": log_time}
+            for d in range(values.shape[1]):
+                columns[f"data[{d}]"] = pa.array(values[:, d])
+            frames[key] = TopicFrame(key, pa.table(columns))
+        return RoboticsDataFrame(
+            frames, {"source": self.path, "fps": fps, "warnings": report.warnings}
+        )
 
     def to_lerobot(self, out_dir: str) -> SimReadyConversionReport:
         """Convert to LeRobot v3.0 layout in ``out_dir``."""
-        return _write_lerobot_layout_from_usd(self.path, out_dir)
+        return _write_lerobot_layout_from_usd(self.path, out_dir, self.fps_override)
 
 
 def _time_codes(stage: Any) -> list[float]:
@@ -312,12 +320,24 @@ def _time_codes(stage: Any) -> list[float]:
     return [float(t) for t in range(int(start), int(end) + 1)]
 
 
-def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConversionReport:
-    """Convert USD/SimReady stage to LeRobot format."""
-    from pxr import Usd, UsdGeom, UsdPhysics, Gf
-    
-    report = SimReadyConversionReport()
-    
+def _frame_rate(stage: Any, override: Optional[float]) -> float:
+    """Frames per second of :func:`_time_codes`.
+
+    That is ``timeCodesPerSecond``, which says how long a time code lasts.
+    ``framesPerSecond`` is only the playback rate; USD falls back to it, then to 24.
+    """
+    fps = float(stage.GetTimeCodesPerSecond() if override is None else override)
+    if not 0 < fps < float("inf"):
+        raise ValueError(f"fps must be a positive number, got {fps}")
+    return fps
+
+
+def _extract_from_usd(
+    usd_path: str, report: SimReadyConversionReport, fps: Optional[float] = None
+) -> tuple[dict[str, np.ndarray], float, int]:
+    """Read what the stage recorded: arrays per feature, frame rate and number of frames."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
     # Open stage
     if os.path.isfile(usd_path):
         stage = Usd.Stage.Open(usd_path)
@@ -335,10 +355,16 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
     ds._extract_simready_metadata()
     report.simready_profile = ds._detected_profile
     
-    fps = stage.GetFramesPerSecond()
-    if fps == 0:
-        fps = 30.0
-    
+    if fps is None and not (
+        stage.HasAuthoredMetadata("timeCodesPerSecond")
+        or stage.HasAuthoredMetadata("framesPerSecond")
+    ):
+        report.warnings.append(
+            f"The file does not state a frame rate; USD's default of "
+            f"{stage.GetTimeCodesPerSecond():g} was used. Pass fps to set it."
+        )
+    fps = _frame_rate(stage, fps)
+
     time_range = _time_codes(stage)
     
     all_arrays: dict[str, list[np.ndarray]] = {}
@@ -414,11 +440,19 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
             + " ".join(report.warnings)
         )
     
-    os.makedirs(out_dir, exist_ok=True)
+    return stacked_all, fps, len(time_range)
+
+
+def _write_lerobot_layout_from_usd(
+    usd_path: str, out_dir: str, fps: Optional[float] = None
+) -> SimReadyConversionReport:
+    """Convert USD/SimReady stage to LeRobot format."""
     from .lerobot import write_lerobot_dataset
-    
-    episode_lengths = [len(time_range)]
-    write_lerobot_dataset(out_dir, stacked_all, episode_lengths)
+
+    report = SimReadyConversionReport()
+    arrays, fps, n_frames = _extract_from_usd(usd_path, report, fps)
+    os.makedirs(out_dir, exist_ok=True)
+    write_lerobot_dataset(out_dir, arrays, [n_frames], fps=fps)
     report.episodes_converted = 1
     return report
 
