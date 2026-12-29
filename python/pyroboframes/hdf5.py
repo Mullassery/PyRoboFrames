@@ -169,7 +169,7 @@ class HDF5Dataset:
         with h5py.File(self.path, "r") as f:
             return len(self._get_episode_groups(f))
 
-    def to_robotics_dataframe(self, fps: float = 30.0) -> Any:
+    def to_robotics_dataframe(self, fps: Optional[float] = None) -> Any:
         """Load all episodes as a :class:`RoboticsDataFrame` for quick analysis.
 
         Returns a :class:`~pyroboframes.dataframe.RoboticsDataFrame` with one
@@ -177,30 +177,34 @@ class HDF5Dataset:
         ``episode_index`` and ``data[0]``, ``data[1]``, ...
 
         Args:
-            fps: Step rate. It is not read from the file, so ``log_time`` is the
-                step number divided by this.
+            fps: Step rate; ``log_time`` is the step number divided by it. If not
+                given, the ``control_freq`` a robomimic file states is used, else 30
+                is assumed, with a warning.
         """
         from .dataframe import RoboticsDataFrame
+        from .lerobot import _choose_fps
 
         report = ConversionReport()
         arrays, lengths = _collect(self, report)
+        fps = _choose_fps(fps, _stated_fps(self.path), report.warnings)
         return RoboticsDataFrame.from_arrays(
             arrays,
             lengths,
             fps,
-            {"source": self.path, "assumed_fps": fps, "warnings": report.warnings},
+            {"source": self.path, "fps": fps, "warnings": report.warnings},
         )
 
-    def to_lerobot(self, out_dir: str) -> ConversionReport:
+    def to_lerobot(self, out_dir: str, fps: Optional[float] = None) -> ConversionReport:
         """Convert to LeRobot v3.0 layout in ``out_dir``.
 
         Args:
             out_dir: Output directory (created if it does not exist).
+            fps: Step rate, as for :func:`convert_hdf5`.
 
         Returns:
             A :class:`ConversionReport` describing what was converted.
         """
-        return _write_lerobot_layout(self.path, out_dir, self._episode_key)
+        return _write_lerobot_layout(self.path, out_dir, self._episode_key, fps=fps)
 
     def _get_episode_groups(self, f: Any) -> list[str]:
         """Return sorted episode group names from an open h5py.File."""
@@ -249,9 +253,10 @@ def _write_lerobot_layout(
     *,
     secure: bool = False,
     allow_outside_root: bool = False,
+    fps: Optional[float] = None,
 ) -> ConversionReport:
     """Convert an HDF5 file to LeRobot v3.0 Parquet layout."""
-    from .lerobot import write_lerobot_dataset
+    from .lerobot import _choose_fps, write_lerobot_dataset
 
     report = ConversionReport()
     ds = HDF5Dataset(
@@ -262,9 +267,25 @@ def _write_lerobot_layout(
         allow_outside_root=allow_outside_root,
     )
     stacked, episode_lengths = _collect(ds, report)
-    write_lerobot_dataset(out_dir, stacked, episode_lengths)
+    fps = _choose_fps(fps, _stated_fps(ds.path), report.warnings)
+    write_lerobot_dataset(out_dir, stacked, episode_lengths, fps=fps)
     report.episodes_converted = len(episode_lengths)
     return report
+
+
+def _stated_fps(path: str) -> Optional[float]:
+    """The control rate robomimic stores as JSON in the ``data`` group's ``env_args``."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        env_args = f["data"].attrs.get("env_args") if "data" in f else None
+    if not isinstance(env_args, (str, bytes)):
+        return None
+    try:
+        freq = json.loads(env_args)["env_kwargs"]["control_freq"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return float(freq) if isinstance(freq, (int, float)) and freq > 0 else None
 
 
 def _collect(
@@ -333,6 +354,7 @@ def convert_hdf5(
     base_dir: Optional[str] = None,
     secure: bool = False,
     allow_outside_root: bool = False,
+    fps: Optional[float] = None,
 ) -> ConversionReport:
     """Convert an HDF5 robot learning dataset to LeRobot v3.0 Parquet layout.
 
@@ -348,6 +370,8 @@ def convert_hdf5(
             root and reject paths outside it.
         allow_outside_root: Escape hatch for ``secure=True`` that permits an absolute path
             outside the default project root.
+        fps: Step rate. If not given, the ``control_freq`` a robomimic file states is used,
+            else 30 is assumed, with a warning.
 
     Returns:
         :class:`ConversionReport` summarising what was converted.
@@ -359,4 +383,5 @@ def convert_hdf5(
         base_dir=base_dir,
         secure=secure,
         allow_outside_root=allow_outside_root,
+        fps=fps,
     )

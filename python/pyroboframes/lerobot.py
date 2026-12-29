@@ -19,6 +19,18 @@ DATA_PATH = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
 VIDEO_PATH = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
 
 
+def _choose_fps(asked: float | None, stated: float | None, warnings: list[str]) -> float:
+    """The rate the caller asked for, else the one the file states, else 30 with a warning."""
+    fps = asked if asked is not None else stated
+    if fps is None:
+        fps = 30.0
+        warnings.append("The file states no step rate; 30 fps assumed. Pass fps to set it.")
+    fps = float(fps)
+    if not 0 < fps < float("inf"):
+        raise ValueError(f"fps must be a positive number, got {fps}")
+    return fps
+
+
 def _all_stats(arrays: dict[str, np.ndarray]) -> dict[str, dict]:
     """Statistics per feature, for ``meta/stats.json``.
 
