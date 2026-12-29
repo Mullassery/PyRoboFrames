@@ -8,6 +8,44 @@ from typing import Optional, Union, Dict, Any
 import warnings
 
 
+_INTERPOLATIONS = {"nearest": 0, "bilinear": 1, "linear": 1}
+
+
+def _interpolation_order(interpolation: str) -> int:
+    if interpolation not in _INTERPOLATIONS:
+        raise ValueError(
+            f"interpolation must be one of {sorted(_INTERPOLATIONS)}, got {interpolation!r}"
+        )
+    return _INTERPOLATIONS[interpolation]
+
+
+def _mlx_resize(image: Any, size: tuple, interpolation: str) -> Any:
+    """Resize a float32 MLX ``[H, W, ...]`` array; corner pixels map to corner pixels."""
+    import mlx.core as mx
+
+    order = _interpolation_order(interpolation)
+
+    def axis(source: int, target: int):
+        scale = (source - 1) / (target - 1) if target > 1 else 0.0
+        position = mx.arange(target, dtype=mx.float32) * scale
+        if order == 0:
+            nearest = mx.floor(position + 0.5).astype(mx.int32)
+            return mx.clip(nearest, 0, source - 1), None, None
+        low = mx.clip(mx.floor(position).astype(mx.int32), 0, source - 1)
+        return low, mx.minimum(low + 1, source - 1), position - low.astype(mx.float32)
+
+    for dim, target in enumerate(size):
+        low, high, weight = axis(image.shape[dim], target)
+        lower = mx.take(image, low, axis=dim)
+        if order == 1:
+            shape = [1] * image.ndim
+            shape[dim] = target
+            weight = weight.reshape(shape)
+            lower = lower * (1 - weight) + mx.take(image, high, axis=dim) * weight
+        image = lower
+    return image
+
+
 class GPUTransforms:
     """GPU-accelerated image transforms using CuPy or MLX."""
 
@@ -66,12 +104,7 @@ class GPUTransforms:
 
             gpu_image = cp.asarray(image)
 
-            if interpolation == "bilinear":
-                order = 1
-            elif interpolation == "nearest":
-                order = 0
-            else:
-                order = 1
+            order = _interpolation_order(interpolation)
 
             scale_h = size[0] / image.shape[0]
             scale_w = size[1] / image.shape[1]
@@ -90,26 +123,10 @@ class GPUTransforms:
         try:
             import mlx.core as mx
 
-            gpu_image = mx.array(image.astype(np.float32))
-            h, w = image.shape[:2]
-
-            # Simple bilinear interpolation via transpose and scaling
-            scale_h = mx.array([size[0] / h])
-            scale_w = mx.array([size[1] / w])
-
-            # Nearest neighbor fallback for simplicity
-            indices_h = mx.floor(mx.arange(size[0]) / scale_h).astype(mx.int32)
-            indices_w = mx.floor(mx.arange(size[1]) / scale_w).astype(mx.int32)
-
-            # Gather operation
-            output = mx.zeros((size[0], size[1], image.shape[2]), dtype=mx.uint8)
-            for i in range(size[0]):
-                for j in range(size[1]):
-                    h_idx = mx.minimum(indices_h[i], h - 1)
-                    w_idx = mx.minimum(indices_w[j], w - 1)
-                    output[i, j] = gpu_image[h_idx, w_idx]
-
-            return np.array(output, dtype=np.uint8)
+            resized = _mlx_resize(mx.array(image.astype(np.float32)), size, interpolation)
+            if np.issubdtype(image.dtype, np.integer):
+                resized = mx.floor(resized + 0.5)
+            return np.array(resized).astype(np.uint8)
         except Exception as e:
             warnings.warn(f"MLX resize failed: {e}, falling back to NumPy")
             return self.resize_numpy(image, size, interpolation)
@@ -120,12 +137,7 @@ class GPUTransforms:
         """Resize using NumPy (CPU fallback)."""
         from scipy import ndimage
 
-        if interpolation == "bilinear":
-            order = 1
-        elif interpolation == "nearest":
-            order = 0
-        else:
-            order = 1
+        order = _interpolation_order(interpolation)
 
         scale_h = size[0] / image.shape[0]
         scale_w = size[1] / image.shape[1]
@@ -136,7 +148,8 @@ class GPUTransforms:
     def resize(
         self, image: np.ndarray, size: tuple, interpolation: str = "bilinear"
     ) -> np.ndarray:
-        """Resize image to target size."""
+        """Resize image to target size (``"bilinear"`` or ``"nearest"``)."""
+        _interpolation_order(interpolation)  # a typo is an error, not a CPU fallback
         if self.backend == "cupy":
             return self.resize_cupy(image, size, interpolation)
         elif self.backend == "mlx":
@@ -199,53 +212,63 @@ class OpticalFlowEstimator:
     def estimate_lucas_kanade(
         frame1: np.ndarray, frame2: np.ndarray, window_size: int = 15
     ) -> np.ndarray:
-        """Estimate optical flow using Lucas-Kanade method."""
-        try:
-            import cv2
-        except ImportError:
-            warnings.warn("OpenCV not available, using gradient-based fallback")
-            return OpticalFlowEstimator._estimate_gradient_flow(frame1, frame2)
+        """Dense Lucas-Kanade optical flow (coarse to fine, NumPy + SciPy).
 
-        # Convert to grayscale
-        if len(frame1.shape) == 3:
-            gray1 = cv2.cvtColor(frame1, cv2.COLOR_RGB2GRAY)
-            gray2 = cv2.cvtColor(frame2, cv2.COLOR_RGB2GRAY)
-        else:
-            gray1, gray2 = frame1, frame2
+        Args:
+            frame1: [H, W] or [H, W, 3] frame
+            frame2: The following frame, same shape
+            window_size: Side of the square neighbourhood assumed to move together
 
-        # Compute optical flow
-        flow = cv2.calcOpticalFlowFarneback(
-            gray1, gray2, None, 0.5, 3, 15, 3, 5, 1.2, 0
-        )
-        return flow
-
-    @staticmethod
-    def _estimate_gradient_flow(frame1: np.ndarray, frame2: np.ndarray) -> np.ndarray:
-        """Simple gradient-based optical flow fallback."""
-        if len(frame1.shape) == 3:
-            gray1 = np.mean(frame1, axis=2).astype(np.float32)
-            gray2 = np.mean(frame2, axis=2).astype(np.float32)
-        else:
-            gray1 = frame1.astype(np.float32)
-            gray2 = frame2.astype(np.float32)
-
-        # Compute gradients
+        Returns:
+            [H, W, 2] float32 array of (dx, dy) in pixels from ``frame1`` to
+            ``frame2``. NaN where the neighbourhood has too little texture to
+            tell the motion.
+        """
         from scipy import ndimage
 
-        Ix = ndimage.sobel(gray1, axis=1)
-        Iy = ndimage.sobel(gray1, axis=0)
-        It = gray2 - gray1
+        if frame1.shape != frame2.shape:
+            raise ValueError(f"frames differ in shape: {frame1.shape} and {frame2.shape}")
+        if window_size < 3:
+            raise ValueError("window_size must be at least 3")
 
-        # Initialize flow
-        h, w = gray1.shape
-        flow = np.zeros((h, w, 2), dtype=np.float32)
+        def gray(frame):
+            frame = np.asarray(frame, dtype=np.float32)
+            return frame.mean(axis=2) if frame.ndim == 3 else frame
 
-        # Simple motion estimation
-        motion_mag = np.abs(It).mean()
-        if motion_mag > 1.0:
-            flow[:, :, 0] = -It / (np.abs(Ix) + 1e-8)
-            flow[:, :, 1] = -It / (np.abs(Iy) + 1e-8)
+        pyramid = [(gray(frame1), gray(frame2))]
+        while len(pyramid) < 4 and min(pyramid[-1][0].shape) >= 4 * window_size:
+            pyramid.append(
+                tuple(ndimage.gaussian_filter(g, 1.0)[::2, ::2] for g in pyramid[-1])
+            )
 
+        flow = np.zeros(pyramid[-1][0].shape + (2,), dtype=np.float32)
+        for level, (first, second) in enumerate(reversed(pyramid)):
+            h, w = first.shape
+            if level:
+                flow = 2.0 * flow.repeat(2, axis=0).repeat(2, axis=1)[:h, :w]
+            rows, cols = np.mgrid[0:h, 0:w].astype(np.float32)
+            gy, gx = np.gradient(ndimage.gaussian_filter(first, 0.7))
+
+            def window_mean(a):
+                return ndimage.uniform_filter(a, window_size, mode="nearest")
+
+            xx, yy, xy = window_mean(gx * gx), window_mean(gy * gy), window_mean(gx * gy)
+            smallest = (xx + yy) / 2 - np.sqrt(((xx - yy) / 2) ** 2 + xy**2)
+            textured = smallest > 1e-2
+            det = np.where(textured, xx * yy - xy**2, 1.0)
+
+            smooth_first = ndimage.gaussian_filter(first, 0.7)
+            smooth_second = ndimage.gaussian_filter(second, 0.7)
+            for _ in range(5):
+                warped = ndimage.map_coordinates(
+                    smooth_second, [rows + flow[..., 1], cols + flow[..., 0]], order=1, mode="nearest"
+                )
+                error = warped - smooth_first
+                ex, ey = window_mean(gx * error), window_mean(gy * error)
+                flow[..., 0] -= np.where(textured, (yy * ex - xy * ey) / det, 0.0)
+                flow[..., 1] -= np.where(textured, (xx * ey - xy * ex) / det, 0.0)
+
+        flow[~textured] = np.nan
         return flow
 
 
@@ -346,36 +369,9 @@ class MLXTransforms:
 
         import mlx.core as mx
 
-        # Convert to MLX if needed
         if isinstance(image, np.ndarray):
-            image = mx.array(image.astype(np.float32))
-        else:
-            image = mx.astype(image, mx.float32)
-
-        h, w = image.shape[0], image.shape[1]
-        target_h, target_w = size
-
-        scale_h = mx.array(h / target_h, dtype=mx.float32)
-        scale_w = mx.array(w / target_w, dtype=mx.float32)
-
-        # Compute source indices for each target pixel
-        target_indices_h = mx.arange(target_h, dtype=mx.float32)
-        target_indices_w = mx.arange(target_w, dtype=mx.float32)
-
-        src_h = (target_indices_h * scale_h).astype(mx.int32)
-        src_w = (target_indices_w * scale_w).astype(mx.int32)
-
-        # Clamp to valid range
-        src_h = mx.clip(src_h, 0, h - 1)
-        src_w = mx.clip(src_w, 0, w - 1)
-
-        # Gather operation: for each target location, copy from nearest source
-        output = mx.zeros((target_h, target_w) + image.shape[2:], dtype=mx.float32)
-        for i in range(target_h):
-            for j in range(target_w):
-                output[i, j] = image[src_h[i], src_w[j]]
-
-        return output
+            image = mx.array(image)
+        return _mlx_resize(image.astype(mx.float32), size, interpolation)
 
     def normalize(
         self,
@@ -414,7 +410,7 @@ class MLXTransforms:
             mean = mean.reshape(1, 1, -1)
             std = std.reshape(1, 1, -1)
 
-        image = mx.astype(image, mx.float32)
+        image = (mx.array(image) if isinstance(image, np.ndarray) else image).astype(mx.float32)
         return (image - mean) / std
 
     def compose(self, image: Any, transforms: list[dict]) -> Any:
@@ -446,7 +442,7 @@ class MLXTransforms:
                 result = self.resize(result, **args)
             elif op == "cast":
                 dtype = args.get("dtype", self.mx.float32)
-                result = self.mx.astype(result, dtype)
+                result = result.astype(dtype)
             else:
                 raise ValueError(f"Unknown transform: {op}")
 

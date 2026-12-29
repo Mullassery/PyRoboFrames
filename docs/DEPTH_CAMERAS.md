@@ -11,7 +11,7 @@ PyRoboFrames supports multiple point cloud formats for flexibility with differen
 | **XYZ** | `.xyz` | Simple, human-readable, easy to generate | No metadata, larger files |
 | **PLY** | `.ply` | Flexible, supports colors and normals | Larger (ASCII), verbose |
 | **PCD** | `.pcd` | ROS standard, widely used in robotics | Verbose header |
-| **NPY** | `.npy` | Compact (NumPy binary), natural for Python | Requires NumPy, less portable (v0.5.0+) |
+| **NPY** | `.npy` | Compact (NumPy binary), natural for Python | Points only, (N, 3) or (H, W, 3); a depth image needs camera intrinsics first |
 
 ## Quick Start
 

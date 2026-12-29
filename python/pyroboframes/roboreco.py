@@ -17,6 +17,16 @@ Reads recordings written by ``pyrobosimulator`` ``backend/src/services/recorder.
 - ``observation.image_age_s.<cam>`` seconds since the held camera frame was
                                  captured (NaN before the camera's first frame)
 
+- ``observation.imu.<sensor>``   accelerometer xyz, gyroscope xyz, quaternion xyzw
+- ``observation.gps.<sensor>``   latitude, longitude, altitude, circular error (m)
+- ``observation.depth.<sensor>`` / ``observation.thermal.<sensor>``
+                                 float32 image in metres / degrees Celsius,
+                                 stored flat; ``shape`` in ``meta/info.json``
+
+IMU, GPS, depth and thermal are sampled and held like cameras (NaN before the
+first reading). LiDAR scans have no fixed size, so they stay in the recording;
+the report lists them under ``skipped_sensors``.
+
 Cameras run at their own rate (e.g. 30 Hz on a 500 Hz physics loop): each row
 holds the camera's most recent frame (sample-and-hold), and ``image_age_s``
 says how old it is. When several robots carry the same sensor name, camera
@@ -40,12 +50,13 @@ import math
 import os
 import re
 import shutil
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from .lerobot import _feature_stats
+from .lerobot import _all_stats
 
 _NANO = 1_000_000_000
 
@@ -95,8 +106,9 @@ class _Session:
         self.clock: Dict[str, Any] = {}
         self.worldstates: List[Dict[str, Any]] = []
         self.sensor_names: List[str] = []
-        gt_frames: List[tuple[str, Dict[str, Any]]] = []
-        sensor_by: Dict[str, Dict[tuple, Dict[str, Any]]] = {}
+        gt_frames: List[tuple[int, str, Dict[str, Any]]] = []
+        sensor_frames: List[tuple[int, str, Dict[str, Any]]] = []
+        state_log_times: List[int] = []
 
         with open(mcap_path, "rb") as fh:
             for _schema, channel, message in make_reader(fh).iter_messages():
@@ -109,13 +121,14 @@ class _Session:
                     self.clock = env.get("clock") or {}
                 elif topic == "/roboreco/world/state":
                     self.worldstates.append(env)
+                    state_log_times.append(message.log_time)
                 elif topic.startswith("/roboreco/gt/"):
-                    gt_frames.append((topic.rsplit("/", 1)[-1], env))
+                    gt_frames.append((message.log_time, topic.rsplit("/", 1)[-1], env))
                 elif topic.startswith("/roboreco/sensors/"):
                     sensor = topic[len("/roboreco/sensors/") :]
                     if sensor not in self.sensor_names:
                         self.sensor_names.append(sensor)
-                    sensor_by.setdefault(sensor, {})[self._key(env)] = env.get("data") or {}
+                    sensor_frames.append((message.log_time, sensor, env))
                 # /events deliberately ignored
 
         if not self.worldstates:
@@ -129,22 +142,32 @@ class _Session:
         if self.robot is None and self.robots:
             self.robot = self.robots[0]
 
+        # Simulation time starts over with each restart, so a message is matched
+        # to a world state within its own episode.
+        sim_times = [float(env.get("sim_time_s", 0.0)) for env in self.worldstates]
+        restarts = [
+            state_log_times[i] for i in range(1, len(sim_times)) if sim_times[i] < sim_times[i - 1]
+        ]
+
+        def key(log_time: int, env: Dict[str, Any]) -> tuple:
+            return (bisect_right(restarts, log_time), *self._key(env))
+
         gt_by_key: Dict[tuple, Dict[str, Any]] = {}
-        for gt_name, env in gt_frames:
-            gt_by_key.setdefault(self._key(env), {})[gt_name] = env.get("data") or {}
+        for log_time, gt_name, env in gt_frames:
+            gt_by_key.setdefault(key(log_time, env), {})[gt_name] = env.get("data") or {}
+        sensors_by_key: Dict[tuple, Dict[str, Any]] = {}
+        for log_time, sensor, env in sensor_frames:
+            sensors_by_key.setdefault(key(log_time, env), {})[sensor] = env.get("data") or {}
 
         self.frames: List[Dict[str, Any]] = []
         prev_t = math.inf
-        for ws_env in self.worldstates:
-            t = float(ws_env.get("sim_time_s", 0.0))
+        for ws_env, t, log_time in zip(self.worldstates, sim_times, state_log_times):
+            row_key = key(log_time, ws_env)
             self.frames.append(
                 {
                     "worldstate": ws_env.get("data") or {},
-                    "gt": gt_by_key.get(self._key(ws_env), {}),
-                    "sensors": {
-                        name: sensor_by.get(name, {}).get(self._key(ws_env), {})
-                        for name in self.sensor_names
-                    },
+                    "gt": gt_by_key.get(row_key, {}),
+                    "sensors": sensors_by_key.get(row_key, {}),
                     "new_episode": t < prev_t,
                 }
             )
@@ -178,7 +201,8 @@ def convert_roboreco_mcap(
             else raw RGB. True with an odd-sized camera raises ``ValueError``.
 
     Returns:
-        Report dict: ``path, frames, episodes, robot, features, images_mode, provenance``.
+        Report dict: ``path, frames, episodes, robot, features, images_mode,
+        skipped_sensors, provenance``.
     """
     import shutil
 
@@ -220,7 +244,8 @@ def convert_roboreco_mcap(
 
     for i, row in enumerate(frames):
         ws = row["worldstate"]
-        timestamps[i] = int(float(ws.get("sim_time_s", 0.0)) * _NANO)
+        # rounded like the recorder's log time, so both name the same instant
+        timestamps[i] = round(float(ws.get("sim_time_s", 0.0)) * _NANO)
         for block in ws.get("entities", []):
             eid = block.get("entity_id")
             pose = block.get("pose") or {}
@@ -265,6 +290,10 @@ def convert_roboreco_mcap(
 
     if primary_eid and n > 1:
         action[1:] = np.diff(obj3d[primary_eid], axis=0)
+        # a restart teleports the robot: that jump is not an action
+        action[[i for i, row in enumerate(frames) if row["new_episode"]]] = 0.0
+
+    readings, skipped_sensors = _numeric_sensors(session, cam_keys)
 
     # feature key: `annotations.gt.<ent_uuid>` when the recording has a single
     # camera view; `annotations.gt.<cam>.<ent_uuid>` otherwise, where <cam> is
@@ -289,6 +318,7 @@ def convert_roboreco_mcap(
     for cam in rgb_cams:
         features.append(f"observation.images.{cam}")
         features.append(f"observation.image_age_s.{cam}")
+    features.extend(readings)
     if fps is None:
         fps = _derive_fps(timestamps)
 
@@ -302,6 +332,7 @@ def convert_roboreco_mcap(
         gt_bbox=gt_bbox,
         rgb_cams=rgb_cams,
         image_age=image_age,
+        readings=readings,
         robot_type=f"sim:{session.robot}",
         timestamps=timestamps,
         fps=fps,
@@ -318,8 +349,57 @@ def convert_roboreco_mcap(
         "robot": session.robot,
         "features": features,
         "images_mode": images_mode,
+        "skipped_sensors": skipped_sensors,
         "provenance": _provenance_sync(session.provenance),
     }
+
+
+def _sensor_reading(data: Dict[str, Any]) -> Optional[tuple]:
+    """``(feature group, values, shape)`` of a non-camera reading, or None."""
+    if "accel" in data and "gyro" in data:
+        quat = data.get("quaternion_xyzw") or [np.nan] * 4
+        values = [*data["accel"], *data["gyro"], *quat]
+        return "imu", np.asarray(values, np.float32), [10]
+    if "lat" in data and "lon" in data:
+        values = [data["lat"], data["lon"], data.get("alt", np.nan), data.get("cep_m", np.nan)]
+        # float32 is only good to about a metre in degrees
+        return "gps", np.asarray(values, np.float64), [4]
+    for group in ("depth", "thermal"):
+        image = data.get(group)
+        if isinstance(image, dict) and image.get("encoding") == "32FC1":
+            pixels = np.frombuffer(base64.b64decode(image["data"]), "<f4").astype(np.float32)
+            return group, pixels, [int(image["height"]), int(image["width"])]
+    return None
+
+
+def _numeric_sensors(
+    session: "_Session", keys: Dict[str, str]
+) -> tuple[Dict[str, tuple], List[str]]:
+    """Sample-and-hold columns for IMU, GPS, depth and thermal sensors.
+
+    Returns ``{feature: ([N, D] array, shape)}`` and the sensors that sent data
+    this converter has no feature for.
+    """
+    n = len(session.frames)
+    columns: Dict[str, tuple] = {}
+    skipped: List[str] = []
+    for name in session.sensor_names:
+        held: Optional[np.ndarray] = None
+        for i, row in enumerate(session.frames):
+            data = row["sensors"].get(name) or {}
+            if row["new_episode"]:
+                held = None
+            reading = _sensor_reading(data)
+            if reading is not None:
+                group, held, shape = reading
+                feature = f"observation.{group}.{keys[name]}"
+                if feature not in columns:
+                    columns[feature] = (np.full((n, held.size), np.nan, held.dtype), shape)
+            elif data and "rgb" not in data and name not in skipped:
+                skipped.append(name)
+            if held is not None:
+                columns[feature][0][i] = held
+    return columns, skipped
 
 
 def _camera_keys(sensor_names: List[str], primary_robot: Optional[str]) -> Dict[str, str]:
@@ -392,6 +472,7 @@ def _write_dataset(
     gt_bbox: Dict[str, np.ndarray],
     rgb_cams: Dict[str, List[np.ndarray]],
     image_age: Dict[str, np.ndarray],
+    readings: Dict[str, tuple],
     robot_type: str,
     timestamps: np.ndarray,
     fps: float,
@@ -431,7 +512,8 @@ def _write_dataset(
         if images_mode == "video":
             from .lerobot import encode_video_frames, VIDEO_PATH
 
-            rel = VIDEO_PATH.format(video_key=cam, chunk_index=0, file_index=0)
+            # LeRobot names videos after the whole feature, not just the camera
+            rel = VIDEO_PATH.format(video_key=f"observation.images.{cam}", chunk_index=0, file_index=0)
             vid = out / rel
             vid.parent.mkdir(parents=True, exist_ok=True)
             encode_video_frames(
@@ -456,6 +538,17 @@ def _write_dataset(
     for name, arr in arrays.items():
         values = pa.array(arr.reshape(-1), type=pa.float32())
         columns[name] = pa.FixedSizeListArray.from_arrays(values, arr.shape[1])
+    for name, (arr, _shape) in readings.items():
+        columns[name] = pa.FixedSizeListArray.from_arrays(pa.array(arr.reshape(-1)), arr.shape[1])
+    # the index columns every LeRobot v3.0 dataset has
+    in_episode = np.concatenate([np.arange(length) for length in episode_lengths])
+    columns["timestamp"] = pa.array((in_episode / fps).astype(np.float32))
+    columns["frame_index"] = pa.array(in_episode.astype(np.int64))
+    columns["episode_index"] = pa.array(
+        np.repeat(np.arange(len(episode_lengths)), episode_lengths).astype(np.int64)
+    )
+    columns["index"] = pa.array(np.arange(total, dtype=np.int64))
+    columns["task_index"] = pa.array(np.zeros(total, dtype=np.int64))
     columns["observation.timestamp_ns"] = pa.FixedSizeListArray.from_arrays(
         pa.array(timestamps.astype(np.int64)), 1
     )
@@ -484,7 +577,8 @@ def _write_dataset(
         "data/file_index": pa.array([0] * len(episode_lengths), pa.int64()),
     }
     if images_mode == "video":
-        for cam in image_meta:
+        for camera in image_meta:
+            cam = f"observation.images.{camera}"
             ep_cols[f"videos/{cam}/chunk_index"] = pa.array(
                 [0] * len(episode_lengths), pa.int64()
             )
@@ -523,6 +617,11 @@ def _write_dataset(
         info["features"][f"annotations.gt.{key}"] = {"dtype": "float32", "shape": [4]}
     for cam in image_age:
         info["features"][f"observation.image_age_s.{cam}"] = {"dtype": "float32", "shape": [1]}
+    for name, (arr, shape) in readings.items():
+        info["features"][name] = {"dtype": str(arr.dtype), "shape": shape}
+    info["features"]["timestamp"] = {"dtype": "float32", "shape": [1]}
+    for name in ("frame_index", "episode_index", "index", "task_index"):
+        info["features"][name] = {"dtype": "int64", "shape": [1]}
     for cam, meta in image_meta.items():
         info["features"][f"observation.images.{cam}"] = {
             "dtype": "rgb" if images_mode == "rgb" else "video",
@@ -537,7 +636,7 @@ def _write_dataset(
         json.dump(info, fh, indent=2)
 
     # ---- stats.json (float32 tabular features only) --------------------------
-    stats = {name: _feature_stats(arr) for name, arr in arrays.items()}
+    stats = _all_stats(arrays)
     with open(out / "meta" / "stats.json", "w") as fh:
         json.dump(stats, fh, indent=2)
 
@@ -597,7 +696,7 @@ class RoboRecoLoader:
             col = self._data.column(name).combine_chunks()
             if hasattr(col, "flatten"):
                 values = col.flatten().to_numpy(zero_copy_only=False)
-            else:  # scalar array (should not happen in roboreco datasets)
+            else:  # scalar column (timestamp and the index columns)
                 values = col.to_numpy(zero_copy_only=False)
             rows[name] = values.reshape(len(self._data), -1)
         return rows

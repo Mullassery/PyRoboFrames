@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import pyroboframes as prf
+
 pytest.importorskip("mcap")
 pa_pq = pytest.importorskip("pyarrow.parquet")
 
@@ -138,7 +140,7 @@ def test_video_mode_one_mp4_per_camera(tmp_path):
     info = json.loads((tmp_path / "v" / "meta" / "info.json").read_text())
     for cam, (w, h) in {"robot_1.rgb_front": (160, 120), "robot_2.rgb_front": (128, 96)}.items():
         assert info["features"][f"observation.images.{cam}"]["dtype"] == "video"
-        mp4 = tmp_path / "v" / "videos" / cam / "chunk-000" / "file-000.mp4"
+        mp4 = tmp_path / "v" / "videos" / f"observation.images.{cam}" / "chunk-000" / "file-000.mp4"
         assert mp4.is_file()
         if __import__("shutil").which("ffprobe"):
             probe = json.loads(subprocess.run(
@@ -147,6 +149,15 @@ def test_video_mode_one_mp4_per_camera(tmp_path):
                 capture_output=True, text=True, check=True).stdout)["streams"][0]
             assert (probe["width"], probe["height"]) == (w, h)
             assert int(probe["nb_read_frames"]) == report["frames"]
+
+    # the converted dataset opens in the package's own loader, pictures included
+    ds = prf.RoboFrameDataset.from_path(str(tmp_path / "v"))
+    assert sorted(ds.cameras) == [
+        "observation.images.robot_1.rgb_front",
+        "observation.images.robot_2.rgb_front",
+    ]
+    batch = next(iter(ds.loader(batch_size=2, shuffle=False, cameras=ds.cameras)))
+    assert batch["observation.images.robot_1.rgb_front"].shape == (2, 120, 160, 3)
 
 
 def test_odd_sized_camera_auto_falls_back_to_rgb(tmp_path):

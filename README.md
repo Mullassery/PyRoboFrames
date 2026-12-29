@@ -190,10 +190,13 @@ Released and in use, version **2.8.0**. 300+ Python tests (including determinist
 | HDF5, NetCDF, MCAP, ROS 2 | **Well** | Python tests with real files, some damaged on purpose | No known gap |
 | PyTorch, MLX, JAX output | **Partly** | Python tests where the library is installed | Every version and device |
 | Video | **Partly** | VideoToolbox on a Mac, and FFmpeg | Many formats; long recordings |
-| Augmentation, compression, streaming, TensorFlow, RLDS | **Partly** | Less than half of the code | Errors and unusual input |
+| Simulator recordings to LeRobot data | **Well** | Python tests with real recordings, read back with this loader, pictures included | LiDAR is not converted |
+| Adding episodes as a new version, compression | **Well** | Python tests that read every value back | Very large data sets |
+| Hugging Face download, RLDS | **Partly** | Python tests with a stand-in for the outside library | The real service |
+| Augmentation, streaming, TensorFlow | **Partly** | Less than half of the code | Errors and unusual input |
 | CUDA and CV-CUDA | **No** | No test | An NVIDIA machine |
 
-Last checked: 2026-12-23.
+Last checked: 2026-12-28.
 
 ## For AI agents
 

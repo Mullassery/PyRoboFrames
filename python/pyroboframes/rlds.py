@@ -19,6 +19,7 @@ df = ds.to_robotics_dataframe()
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
@@ -117,31 +118,53 @@ class RLDSDataset:
     @property
     def feature_names(self) -> list[str]:
         """Return flat feature names from the RLDS step spec."""
-        try:
-            spec = self._dataset.element_spec
-            step_spec = spec.get("steps", spec)
-            return list(_flatten_spec(step_spec).keys())
-        except Exception:
-            return []
+        spec = self._dataset.element_spec
+        steps = spec.get("steps", spec)
+        # nested tf.data datasets wrap the per-step spec
+        return list(_flatten_spec(getattr(steps, "element_spec", steps)))
 
-    def to_robotics_dataframe(self) -> Any:
-        """Load as a :class:`~pyroboframes.dataframe.RoboticsDataFrame`."""
-        import tempfile
+    def to_robotics_dataframe(self, fps: float = 30.0) -> Any:
+        """Load as a :class:`~pyroboframes.dataframe.RoboticsDataFrame`.
 
-        from .dataframe import RoboticsDataFrame
+        Each feature becomes a topic with columns ``episode_index`` and
+        ``data[0]``, ``data[1]``, ... Images are left out; use
+        :meth:`to_lerobot` for those.
 
-        with tempfile.TemporaryDirectory() as tmp:
-            _write_lerobot_layout(self._dataset, tmp, self._name)
-            return RoboticsDataFrame.from_converted(tmp)
+        Args:
+            fps: Step rate. RLDS does not store one, so ``log_time`` is the step
+                number divided by this.
+        """
+        import pyarrow as pa
 
-    def to_lerobot(self, out_dir: str, video_codec: str = "h264") -> ConversionReport:
-        """Convert to LeRobot v3.0 Parquet layout.
+        from .dataframe import RoboticsDataFrame, TopicFrame
+
+        report = ConversionReport()
+        arrays, _images, lengths = _collect(self._dataset, self._name, report)
+        log_time = np.rint(np.arange(sum(lengths)) * 1e9 / fps).astype(np.int64)
+        episode = np.repeat(np.arange(len(lengths)), lengths)
+        frames = {}
+        for key, values in arrays.items():
+            columns = {"log_time": pa.array(log_time), "episode_index": pa.array(episode)}
+            for d in range(values.shape[1]):
+                columns[f"data[{d}]"] = pa.array(values[:, d])
+            frames[key] = TopicFrame(key, pa.table(columns))
+        return RoboticsDataFrame(
+            frames, {"source": self._name, "assumed_fps": fps, "warnings": report.warnings}
+        )
+
+    def to_lerobot(
+        self, out_dir: str, video_codec: str = "h264", fps: Optional[float] = None
+    ) -> ConversionReport:
+        """Convert to a LeRobot v3.0 dataset.
 
         Args:
             out_dir: Output directory.
-            video_codec: Codec for image features (``"h264"`` default).
+            video_codec: Codec for image features (``"h264"`` default). Without
+                ffmpeg the images are skipped and named in the report.
+            fps: Step rate. RLDS does not store one: 30 is assumed, with a
+                warning, when it is not given.
         """
-        return _write_lerobot_layout(self._dataset, out_dir, self._name)
+        return _write_lerobot_layout(self._dataset, out_dir, self._name, video_codec, fps)
 
 
 def _flatten_spec(spec: Any, prefix: str = "") -> dict[str, Any]:
@@ -161,86 +184,95 @@ def _flatten_spec(spec: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def _flatten_step(step: dict[str, Any], prefix: str = "") -> dict[str, np.ndarray]:
-    """Flatten a single RLDS step dict into {key: scalar_or_array}."""
-    import tensorflow as tf
-
+    """Flatten a single RLDS step dict into {key: array}, keeping each value's shape."""
     result: dict[str, np.ndarray] = {}
     for key, val in step.items():
         full_key = f"{prefix}.{key}" if prefix else key
         if isinstance(val, dict):
             result.update(_flatten_step(val, full_key))
         else:
-            try:
-                arr = np.array(val)
-                if arr.dtype.kind in ("f", "i", "u", "b"):
-                    result[full_key] = arr.astype(np.float32).reshape(-1)
-                # Skip image arrays (uint8 high-dim) for now — video encoding is a future step.
-            except Exception:
-                pass
+            result[full_key] = np.asarray(val)
     return result
+
+
+def _is_image(arr: np.ndarray) -> bool:
+    return arr.dtype == np.uint8 and arr.ndim == 3 and arr.shape[2] == 3
+
+
+def _collect(
+    dataset: Any, name: str, report: ConversionReport
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], list[int]]:
+    """``(numeric [N, D], images [N, H, W, 3], episode lengths)`` of a dataset.
+
+    Features that cannot be kept are named in ``report``.
+    """
+    columns: dict[str, list[np.ndarray]] = {}
+    episode_lengths: list[int] = []
+    for episode in dataset:
+        steps = [_flatten_step(step) for step in episode.get("steps", episode)]
+        if not steps:
+            continue
+        episode_lengths.append(len(steps))
+        for step in steps:
+            for key, arr in step.items():
+                columns.setdefault(key, []).append(arr)
+    if not episode_lengths:
+        raise ValueError(f"No valid episodes found in RLDS dataset {name!r}.")
+
+    total = sum(episode_lengths)
+    arrays: dict[str, np.ndarray] = {}
+    images: dict[str, np.ndarray] = {}
+    for key, values in columns.items():
+        problem = None
+        if values[0].dtype.kind not in "fiub":
+            problem = f"{values[0].dtype} values are not numeric"
+        elif len(values) != total:
+            problem = f"present in {len(values)} of {total} steps"
+        elif len({v.shape for v in values}) != 1:
+            problem = "its shape changes between steps"
+        elif _is_image(values[0]):
+            images[key] = np.stack(values)
+        else:
+            arrays[key] = np.stack(values).astype(np.float32).reshape(total, -1)
+        if problem:
+            report.skipped_keys.append(key)
+            report.warnings.append(f"Feature {key!r} skipped: {problem}")
+    return arrays, images, episode_lengths
 
 
 def _write_lerobot_layout(
     dataset: Any,
     out_dir: str,
     name: str,
+    video_codec: str = "h264",
+    fps: Optional[float] = None,
 ) -> ConversionReport:
-    """Iterate an RLDS dataset and write LeRobot v3.0 Parquet layout."""
-    report = ConversionReport()
-    all_arrays: dict[str, list[np.ndarray]] = {}
-    episode_lengths: list[int] = []
-    feature_set: set[str] = set()
-
-    for episode in dataset:
-        steps = episode.get("steps", episode)
-        ep_data: dict[str, list[np.ndarray]] = {}
-        T = 0
-
-        try:
-            steps_list = list(steps)
-        except Exception as exc:
-            report.warnings.append(f"Could not iterate episode steps: {exc}")
-            continue
-
-        for step in steps_list:
-            flat = _flatten_step(step)
-            for key, arr in flat.items():
-                ep_data.setdefault(key, []).append(arr)
-            T += 1
-
-        if T == 0:
-            continue
-
-        episode_lengths.append(T)
-        for key, arrays in ep_data.items():
-            try:
-                stacked = np.stack(arrays, axis=0)  # [T, D]
-                all_arrays.setdefault(key, []).append(stacked)
-                feature_set.add(key)
-            except ValueError as exc:
-                report.skipped_keys.append(key)
-                report.warnings.append(f"Feature {key!r}: could not stack steps: {exc}")
-
-    if not episode_lengths:
-        raise ValueError(f"No valid episodes found in RLDS dataset {name!r}.")
-
-    # Concatenate across episodes.
-    stacked_all: dict[str, np.ndarray] = {}
-    for key in feature_set:
-        try:
-            stacked_all[key] = np.concatenate(all_arrays[key], axis=0)
-            report.features_extracted.append(key)
-        except ValueError as exc:
-            report.skipped_keys.append(key)
-            report.warnings.append(f"Could not concatenate feature {key!r}: {exc}")
-
-    if not stacked_all:
-        raise ValueError("No features could be extracted from the RLDS dataset.")
-
-    os.makedirs(out_dir, exist_ok=True)
+    """Iterate an RLDS dataset and write a LeRobot v3.0 dataset."""
     from .lerobot import write_lerobot_dataset
 
-    write_lerobot_dataset(out_dir, stacked_all, episode_lengths)
+    report = ConversionReport()
+    arrays, images, episode_lengths = _collect(dataset, name, report)
+    for key in list(images):
+        height, width = images[key].shape[1:3]
+        problem = None
+        if shutil.which("ffmpeg") is None:
+            problem = "ffmpeg is not on PATH to encode it"
+        elif height % 2 or width % 2:
+            problem = f"video needs an even size, got {width}x{height}"
+        if problem:
+            del images[key]
+            report.skipped_keys.append(key)
+            report.warnings.append(f"Image {key!r} skipped: {problem}")
+    if not arrays:
+        raise ValueError("No features could be extracted from the RLDS dataset.")
+    if fps is None:
+        fps = 30.0
+        report.warnings.append("RLDS stores no step rate; 30 fps assumed. Pass fps= to set it.")
+
+    write_lerobot_dataset(
+        out_dir, arrays, episode_lengths, fps=fps, video_codec=video_codec, videos=images
+    )
+    report.features_extracted = [*arrays, *images]
     report.episodes_converted = len(episode_lengths)
     return report
 
@@ -250,6 +282,7 @@ def convert_rlds(
     out_dir: str,
     split: str = "train",
     data_dir: Optional[str] = None,
+    fps: Optional[float] = None,
 ) -> ConversionReport:
     """Load an RLDS dataset from tensorflow_datasets and convert to LeRobot v3.0.
 
@@ -258,9 +291,10 @@ def convert_rlds(
         out_dir: Output directory for the LeRobot dataset.
         split: Dataset split (default: ``"train"``).
         data_dir: Local TFDS data directory override.
+        fps: Step rate, which RLDS does not store (30 assumed, with a warning).
 
     Returns:
         :class:`ConversionReport` summarising the conversion.
     """
     ds = RLDSDataset.from_tfds(name, split=split, data_dir=data_dir)
-    return ds.to_lerobot(out_dir)
+    return ds.to_lerobot(out_dir, fps=fps)

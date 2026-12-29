@@ -1,14 +1,15 @@
 """Delta encoding and compression for state/action columns.
 
-Reduces storage 30-50% by encoding changes rather than absolute values for
-slowly-varying signals like joint positions.
+Slowly-varying signals such as joint positions have small differences from
+step to step. Deltas alone are as large as the input: they save space once a
+byte compressor (Parquet, zstd) runs over them, or with ``quantize=True``.
 
 ```python
 from pyroboframes.compression import DeltaEncoder
 
-encoder = DeltaEncoder(window=10)  # Encode changes relative to previous
-encoded = encoder.encode(states)   # [N, D] → compressed
-decoded = encoder.decode(encoded)  # Reconstruct (lossless)
+encoder = DeltaEncoder(window=64)            # one absolute row every 64 steps
+deltas, anchors = encoder.encode(states)     # [N, D] -> [N, D], [ceil(N/64), D]
+states = encoder.decode(deltas, anchors)
 ```
 """
 
@@ -23,19 +24,21 @@ if TYPE_CHECKING:
 
 
 class DeltaEncoder:
-    """Lossless delta encoding for slowly-varying numeric columns.
+    """Row-to-row differences plus an absolute anchor row every ``window`` rows.
 
-    Stores differences instead of absolute values. Effective for joint
-    positions, gripper widths, etc. which change incrementally.
+    Integers decode exactly. Floating-point values decode to within rounding,
+    because each block restarts from its anchor and errors cannot build up.
     """
 
-    def __init__(self, window: int = 1, scale: float = 1.0):
+    def __init__(self, window: int = 64, scale: float = 1.0):
         """Initialize encoder.
 
         Args:
-            window: Encode deltas relative to N steps back (1=previous, 10=10 steps)
-            scale: Scale deltas before storing (for int quantization)
+            window: Rows between anchors. Smaller is more accurate and larger.
+            scale: Multiply deltas before storing them (as float32).
         """
+        if scale == 0:
+            raise ValueError("scale must not be zero")
         self.window = max(1, window)
         self.scale = float(scale)
 
@@ -46,22 +49,18 @@ class DeltaEncoder:
             values: [N, D] or [N] array
 
         Returns:
-            (deltas, anchors) where deltas=[N, D] and anchors=[W, D]
-            Reconstruct via: values = anchors + cumsum(deltas)
+            (deltas, anchors) where deltas=[N, D] and anchors=[ceil(N/window), D].
+            Delta rows at an anchor are zero.
         """
+        values = np.asarray(values)
         if values.ndim == 1:
             values = values.reshape(-1, 1)
 
-        n, d = values.shape
+        anchors = values[:: self.window].copy()
+        deltas = np.zeros_like(values)
+        deltas[1:] = values[1:] - values[:-1]
+        deltas[:: self.window] = 0
 
-        # Store anchor points every `window` steps
-        anchor_indices = list(range(0, n, self.window))
-        anchors = values[anchor_indices]
-
-        # Compute deltas
-        deltas = np.diff(values, axis=0, prepend=values[0:1])
-
-        # Scale for potential int quantization
         if self.scale != 1.0:
             deltas = (deltas * self.scale).astype(np.float32)
 
@@ -72,21 +71,27 @@ class DeltaEncoder:
 
         Args:
             deltas: Encoded deltas [N, D]
-            anchors: Anchor points [W, D]
+            anchors: Anchor rows, encoded with the same ``window``
 
         Returns:
-            Original values [N, D]
+            Values [N, D] in the dtype of ``anchors``
         """
-        # Undo scaling
+        expected = -(-len(deltas) // self.window)
+        if len(anchors) != expected:
+            raise ValueError(
+                f"{len(deltas)} rows need {expected} anchors at window={self.window}, got {len(anchors)}"
+            )
         if self.scale != 1.0:
             deltas = deltas / self.scale
 
-        # Cumulative sum reconstructs original
-        values = np.cumsum(deltas, axis=0)
-
-        # Anchor correction (optional for extra accuracy)
-        # In practice, cumsum alone recovers original perfectly
-        return values
+        integer = np.issubdtype(anchors.dtype, np.integer)
+        work = anchors.dtype if integer else np.float64
+        values = np.empty(deltas.shape, dtype=work)
+        for block, anchor in enumerate(anchors):
+            rows = slice(block * self.window, (block + 1) * self.window)
+            step = np.rint(deltas[rows]) if integer else deltas[rows]
+            values[rows] = np.cumsum(step.astype(work), axis=0, dtype=work) + anchor.astype(work)
+        return values.astype(anchors.dtype)
 
 
 class SparseArray:
@@ -154,17 +159,19 @@ class SparseArray:
 class CompressionPipeline:
     """Apply delta encoding + optional quantization for storage.
 
-    Typical compression ratios: 2–5× for state/action columns.
+    ``quantize=True`` stores each delta in one byte (4x smaller than float32).
+    It is lossy: a decoded value can be off by up to ``window`` half-steps of
+    ``(delta_max - delta_min) / 255``.
     """
 
     def __init__(self, encoder: DeltaEncoder | None = None, quantize: bool = False):
         """Initialize pipeline.
 
         Args:
-            encoder: DeltaEncoder instance (default: window=1)
-            quantize: Quantize deltas to int8 (lossy, 8× reduction)
+            encoder: DeltaEncoder instance (default: ``DeltaEncoder()``)
+            quantize: Quantize deltas to 8 bits (lossy)
         """
-        self.encoder = encoder or DeltaEncoder(window=1)
+        self.encoder = encoder or DeltaEncoder()
         self.quantize = quantize
 
     def compress(self, values: np.ndarray) -> dict[str, Any]:
@@ -187,14 +194,14 @@ class CompressionPipeline:
         }
 
         if self.quantize:
-            # Quantize deltas to int8
-            delta_min, delta_max = deltas.min(), deltas.max()
-            delta_range = delta_max - delta_min + 1e-6
-            deltas_int8 = ((deltas - delta_min) / delta_range * 255).astype(np.int8)
-
-            result["deltas"] = deltas_int8
-            result["delta_min"] = float(delta_min)
-            result["delta_max"] = float(delta_max)
+            delta_min = float(deltas.min()) if deltas.size else 0.0
+            delta_max = float(deltas.max()) if deltas.size else 0.0
+            step = (delta_max - delta_min) / 255 or 1.0
+            result["deltas"] = np.rint(
+                (deltas.astype(np.float64) - delta_min) / step
+            ).astype(np.uint8)
+            result["delta_min"] = delta_min
+            result["delta_max"] = delta_max
             result["quantized"] = True
 
         return result
@@ -206,16 +213,15 @@ class CompressionPipeline:
             compressed: Dict from compress()
 
         Returns:
-            Reconstructed [N, D] array
+            Reconstructed array with the original shape and dtype
         """
-        deltas = compressed["deltas"].astype(np.float32)
+        deltas = compressed["deltas"]
 
         if compressed.get("quantized"):
-            # Dequantize
             delta_min = compressed["delta_min"]
-            delta_max = compressed["delta_max"]
-            delta_range = delta_max - delta_min + 1e-6
-            deltas = (deltas.astype(np.float32) / 255.0) * delta_range + delta_min
+            step = (compressed["delta_max"] - delta_min) / 255
+            deltas = deltas.astype(np.float64) * step + delta_min
+            deltas[:: self.encoder.window] = 0  # anchor rows carry no delta
 
-        anchors = compressed["anchors"]
-        return self.encoder.decode(deltas, anchors)
+        values = self.encoder.decode(deltas, compressed["anchors"])
+        return values.reshape(compressed["shape"]).astype(compressed["dtype"])

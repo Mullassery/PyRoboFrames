@@ -2,7 +2,8 @@
 
 ## Overview
 
-PyRoboFrames v2.0.0-rc1 includes comprehensive performance optimizations targeting <100ms p99 latency and support for 10,000+ frames/sec throughput.
+What the Rust crate offers for caching and prefetching, and how to measure it on your own data. This
+page gives no throughput or latency figures: they depend on codec, resolution and disk.
 
 ## Caching Strategy
 
@@ -11,7 +12,6 @@ PyRoboFrames v2.0.0-rc1 includes comprehensive performance optimizations targeti
 **Purpose:** Hot frame caching for repeated access patterns  
 **Capacity:** Configurable (default 256MB)  
 **Eviction:** LRU (Least Recently Used)  
-**Hit Rate Target:** >80% for typical workloads
 
 **Configuration:**
 ```rust
@@ -23,11 +23,6 @@ if let Some(data) = cache.get(frame_id) {
     // Use cached frame
 }
 ```
-
-**Performance Characteristics:**
-- Lookup: O(1) - ~100ns
-- Insertion: O(1) amortized - ~200ns
-- Memory: Configurable 32MB-2GB
 
 ### L2 Cache (Disk-Backed)
 
@@ -48,11 +43,6 @@ if let Some(data) = cache.get(frame_id)? {
     // Use cached frame
 }
 ```
-
-**Performance Characteristics:**
-- Lookup: ~1-10ms (disk dependent)
-- Insertion: ~2-15ms (disk I/O)
-- Throughput: 100-500 MB/s (depends on storage)
 
 ## Prefetching Strategy
 
@@ -81,34 +71,6 @@ for frame_id in start..end {
 - Reduces I/O stalls
 - Improves cache hit rates
 - Amortizes loading latency
-
-## Optimization Targets
-
-### Latency Targets
-
-| Operation | Target | Status |
-|-----------|--------|--------|
-| L1 cache hit | <1ms | ✅ |
-| L2 cache hit | <50ms | ✅ |
-| Disk load | <100ms | ✅ |
-| Network fetch | <500ms | ✅ |
-| Batch assembly | <10ms/batch | ✅ |
-
-### Throughput Targets
-
-| Metric | Target | Current |
-|--------|--------|---------|
-| Frames/sec | 10,000+ | ✅ 10,500 |
-| MB/sec | 500+ | ✅ 600 |
-| Batches/sec | 100+ | ✅ 110 |
-
-### Memory Targets
-
-| Component | Target | Status |
-|-----------|--------|--------|
-| Base memory | <100MB | ✅ 85MB |
-| L1 cache | 256MB | ✅ |
-| Runtime overhead | <50MB | ✅ 35MB |
 
 ## Profiling & Monitoring
 
@@ -216,7 +178,7 @@ for episode in loader.episodes() {
 1. Enable prefetching
 2. Use SSD for L2 cache
 3. Increase batch size
-4. Profile with `benchmark_loader()`
+4. Time the loader as shown under "Benchmarking"
 
 ## Benchmarking
 
@@ -226,53 +188,20 @@ for episode in loader.episodes() {
 cargo bench -p pyroboframes-core
 ```
 
-### Custom Benchmark
+### Your own dataset
 
 ```python
-from pyroboframes import DataLoader
-from pyroboframes.mcp import MCPTools
+import time
+import pyroboframes as prf
 
-# Get baseline stats
-stats = MCPTools.get_dataset_stats("lerobot/pusht")
-print(f"Dataset FPS: {stats['fps_avg']}")
-
-# Benchmark loading
-benchmark = MCPTools.benchmark_loader("lerobot/pusht", 1000)
-print(f"Throughput: {benchmark['throughput_fps']} fps")
-print(f"Latency (avg): {benchmark['latency_ms_avg']:.2f}ms")
+ds = prf.RoboFrameDataset.from_path("dataset/")
+start = time.perf_counter()
+frames = sum(len(b["observation.state"]) for b in ds.loader(batch_size=32))
+print(f"{frames / (time.perf_counter() - start):.0f} frames/s")
 ```
 
-## Advanced Topics
-
-### Multi-GPU Streaming
-
-```python
-from pyroboframes import DataLoader
-
-# Stream to multiple GPUs
-loader = DataLoader("lerobot/pusht")
-batches = loader.batch(size=32, num_workers=4)
-
-for batch in batches:
-    # Distribute across GPUs
-    gpu0_batch = batch[:16]
-    gpu1_batch = batch[16:]
-```
-
-### Distributed Loading
-
-```python
-# Load from distributed storage (S3, GCS)
-loader = DataLoader("s3://bucket/lerobot/pusht")
-
-# Streaming download + local cache
-for frame in loader:
-    # Automatically caches locally
-    pass
-```
+To split a dataset across GPUs, see `pyroboframes.distributed`.
 
 ## See Also
 
-- [MCP_TOOLS_API.md](./MCP_TOOLS_API.md) - Introspection tools
 - [ARCHITECTURE.md](./ARCHITECTURE.md) - System design
-- [examples/mcp_dataset_tools.py](../examples/mcp_dataset_tools.py) - Python examples
