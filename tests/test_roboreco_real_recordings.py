@@ -162,7 +162,7 @@ def test_video_mode_one_mp4_per_camera(tmp_path):
 
 def test_odd_sized_camera_auto_falls_back_to_rgb(tmp_path):
     """H.264 needs even dimensions; 'auto' must not crash on a 4x3 camera."""
-    from tests.test_roboreco import _write_mcap  # hand-written 4x3-pixel fixture
+    from test_roboreco import _write_mcap  # hand-written 4x3-pixel fixture
 
     _write_mcap(str(tmp_path / "odd.mcap"))
     report = convert_roboreco_mcap(str(tmp_path / "odd.mcap"), str(tmp_path / "ds"))
