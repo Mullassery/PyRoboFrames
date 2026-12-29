@@ -11,7 +11,8 @@ All notable changes to PyRoboFrames are documented in this file.
   versions should be converted again.
 - SimReady/USD conversion wrote 30 fps whatever the file said, and ignored `fps`. It now uses
   the file's `timeCodesPerSecond`, or the `fps` you pass.
-- `SimReadyDataset.to_robotics_dataframe()` was always empty. It now returns the recorded data.
+- `to_robotics_dataframe()` was always empty for SimReady, HDF5 and NetCDF files. It now returns
+  the recorded data. HDF5 and NetCDF take the step rate as `fps`, 30 by default.
 - Recordings converted with camera video could not be opened by `RoboFrameDataset`: the video
   files and columns were named after the camera alone. They now use the feature name
   (`observation.images.<camera>`), as LeRobot does. Convert older ones again.

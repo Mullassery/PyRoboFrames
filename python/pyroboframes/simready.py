@@ -290,21 +290,15 @@ class SimReadyDataset:
         Each feature becomes a topic with columns ``data[0]``, ``data[1]``, ...;
         ``log_time`` is nanoseconds since the first frame.
         """
-        import pyarrow as pa
-
-        from .dataframe import RoboticsDataFrame, TopicFrame
+        from .dataframe import RoboticsDataFrame
 
         report = SimReadyConversionReport()
         arrays, fps, n_frames = _extract_from_usd(self.path, report, self.fps_override)
-        log_time = pa.array(np.rint(np.arange(n_frames) * 1e9 / fps).astype(np.int64))
-        frames = {}
-        for key, values in arrays.items():
-            columns = {"log_time": log_time}
-            for d in range(values.shape[1]):
-                columns[f"data[{d}]"] = pa.array(values[:, d])
-            frames[key] = TopicFrame(key, pa.table(columns))
-        return RoboticsDataFrame(
-            frames, {"source": self.path, "fps": fps, "warnings": report.warnings}
+        return RoboticsDataFrame.from_arrays(
+            arrays,
+            [n_frames],
+            fps,
+            {"source": self.path, "fps": fps, "warnings": report.warnings},
         )
 
     def to_lerobot(self, out_dir: str) -> SimReadyConversionReport:

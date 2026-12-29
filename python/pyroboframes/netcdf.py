@@ -172,15 +172,26 @@ class NetCDFDataset:
         ds.close()
         return result
 
-    def to_robotics_dataframe(self) -> Any:
-        """Load as a :class:`~pyroboframes.dataframe.RoboticsDataFrame`."""
-        import tempfile
+    def to_robotics_dataframe(self, fps: float = 30.0) -> Any:
+        """Load as a :class:`~pyroboframes.dataframe.RoboticsDataFrame`.
 
+        Each variable along the time dimension becomes a topic with columns
+        ``episode_index`` and ``data[0]``, ``data[1]``, ...
+
+        Args:
+            fps: Step rate. It is not read from the file, so ``log_time`` is the
+                step number divided by this.
+        """
         from .dataframe import RoboticsDataFrame
 
-        with tempfile.TemporaryDirectory() as tmp:
-            _write_lerobot_layout(self.path, tmp, self.time_dim, self.episode_breaks)
-            return RoboticsDataFrame.from_converted(tmp)
+        report = ConversionReport()
+        arrays, lengths = _collect(self.path, self.time_dim, self.episode_breaks, report)
+        return RoboticsDataFrame.from_arrays(
+            arrays,
+            lengths,
+            fps,
+            {"source": self.path, "assumed_fps": fps, "skipped": report.skipped_vars},
+        )
 
     def to_lerobot(self, out_dir: str) -> ConversionReport:
         """Convert to LeRobot v3.0 layout.
@@ -228,7 +239,7 @@ def _write_lerobot_layout(
     allow_outside_root: bool = False,
 ) -> ConversionReport:
     """Convert a NetCDF file to LeRobot v3.0 Parquet layout."""
-    import xarray as xr
+    from .lerobot import write_lerobot_dataset
 
     if base_dir is not None or secure:
         nc_path = str(
@@ -241,6 +252,21 @@ def _write_lerobot_layout(
         )
 
     report = ConversionReport()
+    arrays, episode_lengths = _collect(nc_path, time_dim, episode_breaks, report)
+    write_lerobot_dataset(out_dir, arrays, episode_lengths)
+    report.episodes_converted = len(episode_lengths)
+    return report
+
+
+def _collect(
+    nc_path: str,
+    time_dim: str,
+    episode_breaks: Optional[np.ndarray],
+    report: ConversionReport,
+) -> tuple[dict[str, np.ndarray], list[int]]:
+    """Read the file: ``[N, D]`` arrays per variable, and the episode lengths."""
+    import xarray as xr
+
     ds = xr.open_dataset(nc_path)
     T = ds.dims.get(time_dim, 0)
     if T == 0:
@@ -272,14 +298,7 @@ def _write_lerobot_layout(
     if not arrays:
         raise ValueError("No numeric variables along the time dimension found.")
 
-    episode_lengths = [end - start for start, end in episode_slices]
-    os.makedirs(out_dir, exist_ok=True)
-
-    from .lerobot import write_lerobot_dataset
-
-    write_lerobot_dataset(out_dir, arrays, episode_lengths)
-    report.episodes_converted = len(episode_lengths)
-    return report
+    return arrays, [end - start for start, end in episode_slices]
 
 
 def convert_netcdf(

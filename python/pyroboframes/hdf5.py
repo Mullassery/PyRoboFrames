@@ -169,21 +169,27 @@ class HDF5Dataset:
         with h5py.File(self.path, "r") as f:
             return len(self._get_episode_groups(f))
 
-    def to_robotics_dataframe(self) -> Any:
+    def to_robotics_dataframe(self, fps: float = 30.0) -> Any:
         """Load all episodes as a :class:`RoboticsDataFrame` for quick analysis.
 
         Returns a :class:`~pyroboframes.dataframe.RoboticsDataFrame` with one
-        topic per feature key, concatenated across all episodes.
-        """
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-        import tempfile
+        topic per feature key, concatenated across all episodes. Columns are
+        ``episode_index`` and ``data[0]``, ``data[1]``, ...
 
+        Args:
+            fps: Step rate. It is not read from the file, so ``log_time`` is the
+                step number divided by this.
+        """
         from .dataframe import RoboticsDataFrame
 
-        with tempfile.TemporaryDirectory() as tmp:
-            report = _write_lerobot_layout(self.path, tmp, self._episode_key)
-            return RoboticsDataFrame.from_converted(tmp)
+        report = ConversionReport()
+        arrays, lengths = _collect(self, report)
+        return RoboticsDataFrame.from_arrays(
+            arrays,
+            lengths,
+            fps,
+            {"source": self.path, "assumed_fps": fps, "warnings": report.warnings},
+        )
 
     def to_lerobot(self, out_dir: str) -> ConversionReport:
         """Convert to LeRobot v3.0 layout in ``out_dir``.
@@ -245,9 +251,7 @@ def _write_lerobot_layout(
     allow_outside_root: bool = False,
 ) -> ConversionReport:
     """Convert an HDF5 file to LeRobot v3.0 Parquet layout."""
-    import h5py
-    import pyarrow as pa
-    import pyarrow.parquet as pq
+    from .lerobot import write_lerobot_dataset
 
     report = ConversionReport()
     ds = HDF5Dataset(
@@ -257,14 +261,22 @@ def _write_lerobot_layout(
         secure=secure,
         allow_outside_root=allow_outside_root,
     )
-    hdf5_path = ds.path
-    os.makedirs(os.path.join(out_dir, "data", "chunk-000"), exist_ok=True)
-    os.makedirs(os.path.join(out_dir, "meta", "episodes", "chunk-000"), exist_ok=True)
+    stacked, episode_lengths = _collect(ds, report)
+    write_lerobot_dataset(out_dir, stacked, episode_lengths)
+    report.episodes_converted = len(episode_lengths)
+    return report
+
+
+def _collect(
+    ds: HDF5Dataset, report: ConversionReport
+) -> tuple[dict[str, np.ndarray], list[int]]:
+    """Read every episode: ``[N, D]`` arrays per feature, and the episode lengths."""
+    import h5py
 
     all_arrays: dict[str, list[np.ndarray]] = {}
     episode_lengths: list[int] = []
 
-    with h5py.File(hdf5_path, "r") as f:
+    with h5py.File(ds.path, "r") as f:
         groups = ds._get_episode_groups(f)
         for group_name in groups:
             ep_data = _flatten_group(f[group_name])
@@ -296,7 +308,7 @@ def _write_lerobot_layout(
                 all_arrays.setdefault(key, []).append(arr.astype(np.float32))
 
     if not episode_lengths:
-        raise ValueError(f"No valid episode groups found in {hdf5_path!r}")
+        raise ValueError(f"No valid episode groups found in {ds.path!r}")
 
     # Stack all episodes per feature.
     stacked: dict[str, np.ndarray] = {}
@@ -308,12 +320,7 @@ def _write_lerobot_layout(
             report.skipped_keys.append(key)
             report.warnings.append(f"Could not stack feature {key!r}: {exc}")
 
-    # Write Parquet.
-    from .lerobot import write_lerobot_dataset
-
-    write_lerobot_dataset(out_dir, stacked, episode_lengths)
-    report.episodes_converted = len(episode_lengths)
-    return report
+    return stacked, episode_lengths
 
 
 def convert_hdf5(
