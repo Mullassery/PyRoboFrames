@@ -4,6 +4,18 @@ All notable changes to PyRoboFrames are documented in this file.
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-30
+
+The first version on PyPI since 2.7.1, so it also brings everything listed under 2.8.0.
+
+### Before you upgrade
+- **Convert these again.** Earlier versions wrote wrong values into them:
+  - every dataset made from SimReady/USD files (made-up joint positions, black images, 30 fps);
+  - datasets made from HDF5 or NetCDF files that were not recorded at 30 steps per second;
+  - datasets made from simulator recordings with a build from source, if they have camera video.
+- `DatasetVersion.append` takes the path of a LeRobot dataset, as `new_episodes`. It took a
+  dataframe, as `new_dataframe`, and did not append it.
+
 ### Fixed (made-up or lost data)
 - SimReady/USD conversion no longer invents data. It wrote 0.0 for every joint position
   and black images for every camera. It now reads recorded joint state, and warns and
@@ -57,6 +69,8 @@ All notable changes to PyRoboFrames are documented in this file.
 - The Rust `MCPTools`, which returned fixed values for any dataset name, with its docs and tests.
 
 ## [2.8.0] - 2026-12-27
+
+Never published to PyPI; 2.9.0 includes it.
 
 ### Fixed
 - A damaged Parquet file of 108 bytes could make the reader reserve 2.7 GB, which
