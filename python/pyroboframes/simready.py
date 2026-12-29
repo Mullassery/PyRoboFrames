@@ -253,15 +253,13 @@ class SimReadyDataset:
             if fps == 0:
                 fps = 30.0
         
-        time_code_range = stage.GetTimeCodesInRange()
-        
         return {
             "path": self.path,
             "stage_id": stage.GetRootLayer().identifier,
             "fps": fps,
             "start_time_code": stage.GetStartTimeCode(),
             "end_time_code": stage.GetEndTimeCode(),
-            "time_codes_in_range": time_code_range,
+            "time_codes_in_range": _time_codes(stage),
             "simready_profile": self._detected_profile,
             "simready_metadata": self._simready_metadata,
             "articulations": articulations,
@@ -306,6 +304,14 @@ class SimReadyDataset:
         return _write_lerobot_layout_from_usd(self.path, out_dir)
 
 
+def _time_codes(stage: Any) -> list[float]:
+    """The stage's frames: every whole time code from start to end, or one for a static stage."""
+    start, end = stage.GetStartTimeCode(), stage.GetEndTimeCode()
+    if end <= start:
+        return [float(start)]
+    return [float(t) for t in range(int(start), int(end) + 1)]
+
+
 def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConversionReport:
     """Convert USD/SimReady stage to LeRobot format."""
     from pxr import Usd, UsdGeom, UsdPhysics, Gf
@@ -333,14 +339,7 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
     if fps == 0:
         fps = 30.0
     
-    start_time = stage.GetStartTimeCode()
-    end_time = stage.GetEndTimeCode()
-    
-    # If no time range, treat as static or single frame
-    if start_time == end_time or end_time < start_time:
-        time_range = [start_time] if start_time else [0.0]
-    else:
-        time_range = list(range(int(start_time), int(end_time) + 1))
+    time_range = _time_codes(stage)
     
     all_arrays: dict[str, list[np.ndarray]] = {}
     

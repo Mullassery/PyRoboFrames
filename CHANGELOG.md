@@ -16,6 +16,7 @@ All notable changes to PyRoboFrames are documented in this file.
   ground truth, and the jump back to the start is no longer written as an action.
 - `load_dataset` on a LeRobot directory failed on import. It now reads episodes and frames.
 - The SimReady loader returned empty lists and hid errors. It now returns what the stage contains.
+  `SimReadyDataset.inspect()`, which it uses, failed on every stage and now works.
 - `DatasetVersion.append` overwrote or failed instead of appending. It now adds the episodes of
   another LeRobot dataset, video included, and later versions build on the current one.
 - `DeltaEncoder` lost the first value; quantized compression overflowed. Both now restore the

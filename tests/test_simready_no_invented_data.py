@@ -42,3 +42,33 @@ def test_recorded_joint_state_is_read(tmp_path):
     report = convert_simready(str(tmp_path / "a.usda"), str(tmp_path / "out"))
     assert report.features_extracted == ["observation.state"]
     assert any("wrist_cam" in w for w in report.warnings)
+
+
+def test_inspect_and_loader_describe_a_real_stage(tmp_path):
+    from pyroboframes._format_registry import SimReadyLoader
+    from pyroboframes.simready import SimReadyDataset
+
+    path = str(tmp_path / "a.usda")
+    _stage(path)
+    info = SimReadyDataset.from_path(path).inspect()
+    assert info["articulations"] == ["/Robot"]
+    assert info["joints"] == ["/Robot/elbow"]
+    assert info["cameras"] == ["/Robot/wrist_cam"]
+    assert info["time_codes_in_range"] == [0.0, 1.0, 2.0]
+
+    loader = SimReadyLoader(path)
+    assert loader.get_episode_count() == 1
+    assert loader.get_metadata()["cameras"] == 1
+    assert loader.load_episode(0)["joints"] == ["/Robot/elbow"]
+    with pytest.raises(IndexError):
+        loader.load_episode(1)
+
+
+def test_inspect_a_stage_without_a_time_range(tmp_path):
+    from pyroboframes.simready import SimReadyDataset
+
+    path = str(tmp_path / "static.usda")
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.Xform.Define(stage, "/Prop")
+    stage.GetRootLayer().Save()
+    assert SimReadyDataset.from_path(path).inspect()["time_codes_in_range"] == [0.0]
