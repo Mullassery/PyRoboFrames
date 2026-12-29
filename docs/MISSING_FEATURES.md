@@ -8,7 +8,7 @@ Comprehensive audit of gaps vs. robot-learning requirements and competing tools 
 
 ### 1. ✅ **Incremental append / dataset versioning**
 - **Status:** DONE (versioning.py)
-- **API:** `DatasetVersion(ds).append(new_df, tag="v2")`
+- **API:** `DatasetVersion("dataset/").append("new_episodes/", tag="v2")`
 - **Features:** Version tracking, metadata, rollback support
 - **Impact:** Production datasets can evolve without rewrites
 

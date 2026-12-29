@@ -265,20 +265,25 @@ class MultimodalDataFrame:
         batch: MultimodalBatch,
         stabilization_alpha: float = 0.9,
     ) -> MultimodalBatch:
-        """Fuse IMU data with vision for motion compensation.
+        """Add per-row camera-motion weights from the gyroscopes.
 
-        IMU gyroscope estimates camera rotation, which can be used to:
-        - Stabilize image sequences
-        - Estimate camera motion for optical flow baseline
-        - Remove egomotion from depth changes
+        Images and depth are not changed. Each IMU stream adds:
+
+        - ``imu.<stream>.rotation_magnitude``: angular speed in rad/s
+        - ``imu.<stream>.motion_confidence``: ``1 / (1 + smoothed speed)``, a
+          weight (1 = still) for down-weighting blurred frames, not a probability
+        - ``depth.<stream>.motion_confidence``: the same weight per depth point
 
         Args:
-            batch: MultimodalBatch with IMU and depth data
-            stabilization_alpha: EMA smoothing for motion estimates (0-1)
+            batch: MultimodalBatch with consecutive rows of IMU and depth data
+            stabilization_alpha: weight of the past in the smoothed speed, in
+                [0, 1); 0 uses each row on its own
 
         Returns:
-            Enhanced MultimodalBatch with motion-compensated features
+            MultimodalBatch with the added columns
         """
+        if not 0.0 <= stabilization_alpha < 1.0:
+            raise ValueError("stabilization_alpha must be in [0, 1)")
         enhanced_data = dict(batch._data)
 
         for imu_stream in batch.imu_streams:
@@ -298,8 +303,13 @@ class MultimodalDataFrame:
             gyro_norm = np.sqrt(gyro_x**2 + gyro_y**2 + gyro_z**2)
             enhanced_data[f"imu.{imu_stream}.rotation_magnitude"] = gyro_norm
 
-            # Estimate motion confidence (inverse of rotation - still camera = high confidence)
-            motion_confidence = 1.0 / (1.0 + gyro_norm)
+            smoothed = np.array(gyro_norm, dtype=float)
+            for i in range(1, len(smoothed)):
+                smoothed[i] = (
+                    stabilization_alpha * smoothed[i - 1]
+                    + (1.0 - stabilization_alpha) * smoothed[i]
+                )
+            motion_confidence = 1.0 / (1.0 + smoothed)
             enhanced_data[f"imu.{imu_stream}.motion_confidence"] = motion_confidence
 
             # For depth: estimate depth validity based on camera stability

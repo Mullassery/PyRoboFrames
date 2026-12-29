@@ -4,7 +4,7 @@
 //! - `.xyz`: Simple text format (one point per line: x y z)
 //! - `.ply`: Polygon File Format (ASCII or binary)
 //! - `.pcd`: Point Cloud Data format (ROS standard)
-//! - `.npy`: Raw depth maps as NumPy arrays (HxWx1 or HxW)
+//! - `.npy`: NumPy arrays of points in metres, (N, 3) or (H, W, 3), float32 or float64
 //!
 //! A `PointCloud` is a collection of 3D points with optional colors and normals.
 
@@ -316,48 +316,72 @@ impl PointCloud {
 
     /// Load from NPY format (NumPy array saved as .npy).
     ///
-    /// The array should be either:
-    /// - 2D [N, 3]: point positions directly (N points, 3 coordinates each)
-    /// - 3D [H, W, 3]: depth map as grid of points (H×W points)
-    ///
-    /// Supports float32 and float64 arrays.
+    /// The array holds points: (N, 3), or (H, W, 3) for an organized cloud. A depth image
+    /// (H, W) is refused, since turning depths into points needs the camera's intrinsics.
+    /// Supports C-ordered float32 and float64 arrays.
     fn load_npy(path: &Path) -> Result<Self> {
-        // Read the NPY file header manually (no external dependency)
-        let bytes = std::fs::read(path)
-            .map_err(|e| Error::Dataset(format!("reading {}: {}", path.display(), e)))?;
-
-        // Validate NPY magic number (first 6 bytes: \x93NUMPY)
-        if bytes.len() < 10 || &bytes[0..6] != b"\x93NUMPY" {
-            return Err(Error::Dataset(format!(
-                "{}: not a valid .npy file (magic number mismatch)",
-                path.display()
+        let fail = |what: String| Error::Dataset(format!("{}: {what}", path.display()));
+        let bytes = std::fs::read(path).map_err(|e| fail(format!("cannot be read: {e}")))?;
+        if bytes.len() < 12 || &bytes[0..6] != b"\x93NUMPY" {
+            return Err(fail("not a valid .npy file (magic number mismatch)".into()));
+        }
+        // Version 1 has a two-byte header length, later ones four bytes
+        let (start, header_len) = match bytes[6] {
+            1 => (10, u16::from_le_bytes([bytes[8], bytes[9]]) as usize),
+            2 | 3 => (12, u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize),
+            v => return Err(fail(format!("NPY version {v} is not supported"))),
+        };
+        let data_start = start + header_len;
+        let header = bytes
+            .get(start..data_start)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .ok_or_else(|| fail("the .npy header is damaged".into()))?;
+        // The header is a Python dict: {'descr': '<f4', 'fortran_order': False, 'shape': (5, 3), }
+        let entry = |key: &str| -> Result<&str> {
+            header
+                .split_once(&format!("'{key}':"))
+                .map(|(_, rest)| rest.trim_start())
+                .ok_or_else(|| fail(format!("the .npy header has no {key}")))
+        };
+        let descr = entry("descr")?.trim_start_matches('\'').split('\'').next().unwrap_or("");
+        if entry("fortran_order")?.starts_with("True") {
+            return Err(fail("Fortran-ordered arrays are not supported: save np.ascontiguousarray(points)".into()));
+        }
+        let shape: Vec<usize> = entry("shape")?
+            .trim_start_matches('(')
+            .split(')')
+            .next()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| n.parse().map_err(|_| fail(format!("unreadable array shape {n:?}"))))
+            .collect::<Result<_>>()?;
+        if !matches!(shape.len(), 2 | 3) || shape.last() != Some(&3) {
+            return Err(fail(format!(
+                "expected points of shape (N, 3) or (H, W, 3), found {shape:?}; a depth image \
+                 needs camera intrinsics to become points"
             )));
         }
-
-        // Parse NPY header (version-dependent format)
-        let version_major = bytes[6];
-        let version_minor = bytes[7];
-
-        if version_major != 1 && version_major != 3 {
-            return Err(Error::Dataset(format!(
-                "{}: NPY version {}.{} not supported (need 1.x or 3.x)",
-                path.display(),
-                version_major,
-                version_minor
-            )));
+        let item = match descr {
+            "<f4" => 4,
+            "<f8" => 8,
+            other => return Err(fail(format!("expected float32 or float64 values, found {other:?}"))),
+        };
+        let values = &bytes[data_start..];
+        let expected = shape.iter().try_fold(item, |total: usize, n| total.checked_mul(*n));
+        if expected != Some(values.len()) {
+            return Err(fail(format!("holds {} bytes, which does not fit its shape {shape:?}", values.len())));
         }
-
-        // For now, return helpful error: users should use .xyz, .ply, or .pcd
-        // Full NPY parsing requires byte manipulation and numpy format compliance,
-        // which is substantial. Better to guide users to simpler formats.
-        Err(Error::Dataset(
-            format!(
-                "{}: .npy loading requires numpy-compatible parsing (complex). \
-                 Recommend exporting as .xyz, .ply, or .pcd format instead. \
-                 From Python: np.savetxt('cloud.xyz', points); or use open3d.io.write_point_cloud()",
-                path.display()
-            ),
-        ))
+        let number = |b: &[u8]| match item {
+            4 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            _ => f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32,
+        };
+        let points = values
+            .chunks_exact(item * 3)
+            .map(|p| [number(&p[..item]), number(&p[item..2 * item]), number(&p[2 * item..])])
+            .collect();
+        Ok(Self::new(points))
     }
 }
 

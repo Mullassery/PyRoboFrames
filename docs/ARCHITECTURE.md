@@ -11,11 +11,6 @@ This document describes the architecture and design of PyRoboFrames.
 - Module responsibilities
 - Data flow
 
-### MCP Integration
-- MCP tools provided
-- Port assignment
-- Tool handlers
-
 ## Dependencies
 
 ### Inbound

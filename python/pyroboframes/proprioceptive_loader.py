@@ -1,7 +1,7 @@
 """Fast proprioceptive-only dataloader (state/action without video decode).
 
 For policies that don't use camera frames (joint-space control, IMU-based locomotion),
-this loader provides 10× speedup by skipping video decode entirely.
+this loader skips video decode entirely.
 
 Usage:
     ```python
@@ -20,7 +20,6 @@ Usage:
     for batch in loader:
         state = batch["observation.state"]   # [64, state_dim]
         action = batch["action"]             # [64, action_dim]
-        # ~10× faster than loading video + state
     ```
 
 Key optimizations:
@@ -48,7 +47,7 @@ class ProprioceptiveLoader:
     """Fast loader for proprioceptive data (state, action, IMU, sensors).
 
     Designed for policies that don't use camera frames. Skips video decode
-    entirely, yielding 10× speedup for joint-space and proprioceptive-only models.
+    entirely, for joint-space and proprioceptive-only models.
 
     Args:
         dataset: RoboFrameDataset instance

@@ -6,10 +6,7 @@ Performance Tuning Examples
 Demonstrates optimal cache configurations, prefetching strategies,
 and performance monitoring for different workloads.
 
-Key targets:
-- Latency: <100ms p99
-- Throughput: 10,000+ frames/sec
-- Memory: <500MB typical
+Measure on your own data: speed depends on the codec, the frame size and the machine.
 """
 
 from pyroboframes import DataLoader

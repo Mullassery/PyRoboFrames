@@ -2,7 +2,7 @@
 Format registry and loader for multiple robot learning dataset formats.
 
 Supports:
-- LeRobot (HuggingFace JSONL format)
+- LeRobot v3.0 directories
 - GR00T-compatible LeRobot v2.1 with ``meta/modality.json``
 - RLDS (TF Records, Open X-Embodiment)
 - HDF5 (hierarchical data)
@@ -72,34 +72,102 @@ class DatasetLoader:
 
 
 class LeRobotLoader(DatasetLoader):
-    """Loader for LeRobot JSONL format."""
+    """Loader for LeRobot v3.0 directories: the columns stored in ``data/*.parquet``.
+
+    Video features are listed in the metadata but not decoded here; use
+    :meth:`RoboFrameDataset.loader` for images.
+    """
+
+    def __init__(self, path: str):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        super().__init__(path)
+        info_path = self.path / "meta" / "info.json"
+        if not info_path.is_file():
+            raise FileNotFoundError(f"{self.path}: not a LeRobot v3.0 dataset (no meta/info.json)")
+        self._info = json.loads(info_path.read_text())
+        version = self._info.get("codebase_version")
+        if version != "v3.0":
+            raise ValueError(f"{self.path}: LeRobot {version} is not supported, expected v3.0")
+
+        needed = [
+            "episode_index",
+            "dataset_from_index",
+            "dataset_to_index",
+            "data/chunk_index",
+            "data/file_index",
+        ]
+        shards = sorted((self.path / "meta" / "episodes").rglob("*.parquet"))
+        if not shards:
+            raise FileNotFoundError(f"{self.path}: no episode index under meta/episodes")
+        rows = pa.concat_tables([pq.read_table(p, columns=needed) for p in shards]).to_pylist()
+        self._episodes = {row["episode_index"]: row for row in rows}
+        # Frame indices count over the whole dataset, table rows over one file.
+        self._file_start: Dict[tuple, int] = {}
+        for row in rows:
+            key = (row["data/chunk_index"], row["data/file_index"])
+            start = row["dataset_from_index"]
+            self._file_start[key] = min(start, self._file_start.get(key, start))
+        self._open_file: tuple = (None, None)
+
+    def _table(self, key: tuple) -> Any:
+        import pyarrow.parquet as pq
+
+        if self._open_file[0] != key:
+            template = self._info.get(
+                "data_path", "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
+            )
+            path = self.path / template.format(chunk_index=key[0], file_index=key[1])
+            self._open_file = (key, pq.read_table(path))
+        return self._open_file[1]
 
     def load_episode(self, episode_id: int) -> Dict[str, Any]:
-        """Load LeRobot episode."""
-        # Implementation delegates to existing lerobot.py
-        from .lerobot import load_episode as le_load
-
-        return le_load(str(self.path), episode_id)
+        """``{column: array}`` with one row per frame of the episode."""
+        if episode_id not in self._episodes:
+            raise IndexError(f"{self.path}: no episode {episode_id}")
+        episode = self._episodes[episode_id]
+        key = (episode["data/chunk_index"], episode["data/file_index"])
+        start = episode["dataset_from_index"]
+        table = self._table(key).slice(
+            start - self._file_start[key], episode["dataset_to_index"] - start
+        )
+        return {name: _to_numpy(table.column(name)) for name in table.column_names}
 
     def load_frame(self, episode_id: int, frame_idx: int) -> Dict[str, Any]:
-        """Load single frame from LeRobot episode."""
-        from .lerobot import load_frame as le_load_frame
-
-        return le_load_frame(str(self.path), episode_id, frame_idx)
+        """``{column: value}`` for one frame of the episode."""
+        return {name: values[frame_idx] for name, values in self.load_episode(episode_id).items()}
 
     def get_episode_count(self) -> int:
-        """Get LeRobot episode count."""
-        from .lerobot import get_episode_count
-
-        return get_episode_count(str(self.path))
+        """Number of episodes in the episode index."""
+        return len(self._episodes)
 
     def get_metadata(self) -> Dict[str, Any]:
-        """Get LeRobot metadata."""
+        """Dataset facts from ``meta/info.json``."""
         return {
             "format": "lerobot",
             "path": str(self.path),
-            "description": "LeRobot JSONL format",
+            "description": "LeRobot v3.0",
+            "fps": self._info.get("fps"),
+            "robot_type": self._info.get("robot_type"),
+            "total_frames": self._info.get("total_frames"),
+            "features": list(self._info.get("features", {})),
         }
+
+
+def _to_numpy(column: Any) -> Any:
+    """Arrow column to NumPy: ``[N, D]`` for fixed-size vectors, else ``[N]``."""
+    import numpy as np
+    import pyarrow as pa
+
+    kind = column.type
+    if pa.types.is_fixed_size_list(kind):
+        return np.asarray(column.combine_chunks().flatten()).reshape(-1, kind.list_size)
+    if pa.types.is_list(kind) or pa.types.is_large_list(kind):
+        rows = column.to_pylist()
+        same = len({len(r) for r in rows if r is not None}) == 1 and None not in rows
+        return np.array(rows) if same else np.array(rows, dtype=object)
+    return column.to_numpy()
 
 
 class RLDSLoader(DatasetLoader):
@@ -169,62 +237,44 @@ class RLDSLoader(DatasetLoader):
 
 
 class SimReadyLoader(DatasetLoader):
-    """Loader for NVIDIA SimReady/USD format."""
+    """Loader for NVIDIA SimReady/USD stages: what the stage contains.
+
+    Convert the stage with :func:`pyroboframes.convert_simready` to read frames.
+    """
+
+    def _dataset(self) -> Any:
+        from .simready import SimReadyDataset
+
+        return SimReadyDataset.from_path(str(self.path))
 
     def load_episode(self, episode_id: int) -> Dict[str, Any]:
-        """Load SimReady/USD episode."""
-        try:
-            from .simready import SimReadyDataset
-        except ImportError:
-            raise ImportError(
-                "SimReady/USD support requires OpenUSD (pxr). "
-                "Install: pip install usd-core"
-            )
-
-        ds = SimReadyDataset.from_path(self.path)
-        # For USD stages, typically treat as single episode or extract based on structure
-        return {
-            "episode_id": episode_id,
-            "path": str(self.path),
-            "simready_profile": ds._detected_profile,
-            "articulations": [],
-            "cameras": [],
-        }
+        """The stage's articulations, cameras, joints, frame rate and time range."""
+        dataset = self._dataset()
+        count = dataset.episode_count()
+        if not 0 <= episode_id < count:
+            raise IndexError(f"{self.path}: no episode {episode_id}, the stage has {count}")
+        return {**dataset.inspect(), "episode_id": episode_id, "path": str(self.path)}
 
     def load_frame(self, episode_id: int, frame_idx: int) -> Dict[str, Any]:
-        """Load single frame from SimReady/USD."""
-        episode = self.load_episode(episode_id)
-        return episode
+        raise NotImplementedError(
+            "USD stages are not read frame by frame; convert with convert_simready() first"
+        )
 
     def get_episode_count(self) -> int:
         """Count SimReady/USD episodes."""
-        try:
-            from .simready import SimReadyDataset
-            ds = SimReadyDataset.from_path(self.path)
-            return ds.episode_count()
-        except Exception:
-            return 1
+        return self._dataset().episode_count()
 
     def get_metadata(self) -> Dict[str, Any]:
         """Get SimReady/USD metadata."""
-        try:
-            from .simready import SimReadyDataset
-            ds = SimReadyDataset.from_path(self.path)
-            info = ds.inspect()
-            return {
-                "format": "simready",
-                "path": str(self.path),
-                "description": "NVIDIA SimReady/USD format",
-                "simready_profile": info.get("simready_profile"),
-                "articulations": len(info.get("articulations", [])),
-                "cameras": len(info.get("cameras", [])),
-            }
-        except Exception:
-            return {
-                "format": "simready",
-                "path": str(self.path),
-                "description": "NVIDIA SimReady/USD format",
-            }
+        info = self._dataset().inspect()
+        return {
+            "format": "simready",
+            "path": str(self.path),
+            "description": "NVIDIA SimReady/USD format",
+            "simready_profile": info["simready_profile"],
+            "articulations": len(info["articulations"]),
+            "cameras": len(info["cameras"]),
+        }
 
 
 class HDF5Loader(DatasetLoader):
@@ -477,6 +527,9 @@ class FormatRegistry:
                     return self.formats[DatasetFormat.ROBORECO_MCAP].loader_class(
                         str(path)
                     )
+                if info.get("codebase_version") == "v3.0":
+                    logger.info("Auto-detected LeRobot v3.0 from info.json")
+                    return self.formats[DatasetFormat.LEROBOT].loader_class(str(path))
             except (ValueError, OSError):
                 pass
 
