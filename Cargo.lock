@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "pyroboframes-core"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "apple-cf",
  "arrow",
@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "pyroboframes-py"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "numpy",
  "pyo3",

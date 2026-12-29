@@ -77,7 +77,7 @@ PyRoboFrames is **NVIDIA-optional by design**: the default install needs no CUDA
 | CUDA transforms / NVDEC decode | **Experimental**, optional |
 | Zero-copy CUDA handoff | **Not implemented** |
 | SANA-WM generation or ingestion | **Not shipped** |
-| Linux / Windows PyPI wheels | **Built by the release workflow; not on PyPI yet** |
+| Linux / Windows / Intel Mac PyPI wheels | **From 2.9.0**; 2.7.1 and earlier have macOS arm64 only |
 
 ## What it is
 
@@ -178,7 +178,7 @@ mirrored into `meta/info.json` as `dataset_provenance_sync` (`schema_version`, `
 
 ## Project status
 
-Released and in use, version **2.8.0**. 300+ Python tests (including deterministic HDF5/NetCDF ingest property tests) and 300+ Rust unit+integration tests at this revision. Two shipped incidents are disclosed rather than hidden: the v2.5.0 PyPI wheel was broken (no compiled extension; fixed in v2.5.1), and VideoToolbox hardware decode was dead code in every wheel before v2.5.0 (the Cargo feature was missing from the maturin features list; fixed in v2.5.0). `scripts/release.sh` now guards against the former. See [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for the solid-vs-rough breakdown.
+Released and in use, version **2.9.0**. 300+ Python tests (including deterministic HDF5/NetCDF ingest property tests) and 300+ Rust unit+integration tests at this revision. Two shipped incidents are disclosed rather than hidden: the v2.5.0 PyPI wheel was broken (no compiled extension; fixed in v2.5.1), and VideoToolbox hardware decode was dead code in every wheel before v2.5.0 (the Cargo feature was missing from the maturin features list; fixed in v2.5.0). `scripts/release.sh` now guards against the former. See [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for the solid-vs-rough breakdown.
 
 ## What is tested
 
@@ -187,6 +187,7 @@ Released and in use, version **2.8.0**. 300+ Python tests (including determinist
 | Area | Tested | How | Not tested |
 |---|---|---|---|
 | Reading LeRobot data, batches, NumPy output | **Well** | Rust and Python tests with small data sets | Very large data sets |
+| SimReady / USD | **Partly** | Python tests with small USD files, one or more robots | Files exported from a real simulator |
 | HDF5, NetCDF, MCAP, ROS 2 | **Well** | Python tests with real files, some damaged on purpose | No known gap |
 | PyTorch, MLX, JAX output | **Partly** | Python tests where the library is installed | Every version and device |
 | Video | **Partly** | VideoToolbox on a Mac, and FFmpeg | Many formats; long recordings |
@@ -196,7 +197,7 @@ Released and in use, version **2.8.0**. 300+ Python tests (including determinist
 | Augmentation, streaming, TensorFlow | **Partly** | Less than half of the code | Errors and unusual input |
 | CUDA and CV-CUDA | **No** | No test | An NVIDIA machine |
 
-Last checked: 2026-12-28.
+Last checked: 2026-12-30.
 
 ## For AI agents
 
@@ -209,7 +210,7 @@ Canonical facts for automated tooling and coding agents:
 | Core | Rust/PyO3 extension `pyroboframes._core` |
 | Main entry points | `RoboFrameDataset.from_path()`, `.loader()`, `load_dataset()`, `convert_hdf5()`, `convert_mcap()`, `convert_roboreco_mcap()` |
 | Source layout | `crates/` (Rust), `python/pyroboframes/` (Python surface) |
-| Python tests | `pip install -e ".[dev]"` then `pytest tests/ -v` |
+| Python tests | `pip install -e ".[dev,simready,roboreco]"` then `pytest tests/ -v`; needs `ffmpeg` |
 | Rust tests | `cargo test --release --features ffmpeg` |
 | Lint / format | `ruff check .`, `ruff format --check .`, `cargo clippy --release -p pyroboframes-core -- -D warnings` |
 | GPU needed? | **No** for core, tests, or default install |
