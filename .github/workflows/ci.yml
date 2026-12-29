@@ -135,7 +135,8 @@ jobs:
         # as the package dir) - `cd python` before installing looked for a
         # pyproject.toml/setup.py that was never there, so this step always
         # failed and never actually installed the package.
-        run: pip install -e ".[dev]"
+        # `simready` brings OpenUSD; without it the SimReady tests skip themselves.
+        run: pip install -e ".[dev,simready]"
 
       - name: Run pytest
         # The real test suite lives in ./tests at the repo root, not

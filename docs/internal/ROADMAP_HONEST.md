@@ -234,7 +234,7 @@ verified this" companion.
   and Windows x86_64 wheels plus an sdist on tags and attaches them to the
   GitHub release, but PyPI publishing is still macOS-only until a tagged release
   is run and the artifacts are verified.
-- **`mcap_convert`'s fuzz smoke test still cannot pass** (updated 2026-09-19, superseding
+- **FIXED in 2.8.0: `mcap_convert`'s fuzz smoke test counts in CI again.** Earlier state (updated 2026-09-19, superseding
   the "CI is red" note below from 2026-09-11) — but the underlying risk to real callers is
   now mitigated, not open. Timeline: the original OOM abort (unbounded allocation in `mcap`
   0.9's parser) was fixed by upgrading to `mcap` 0.25 (`7f0f344`); upgrading also fixed an
@@ -341,8 +341,9 @@ Optional extras (`mlx`, `dev`) and format-specific optional imports (`h5py`, `xa
 Verified 2026-09-20 (clippy/fmt) and 2026-09-21 (cargo audit, ruff) by actually running
 the commands below, not by inspection.
 
-- **CI never runs `cargo clippy` or `cargo fmt --check`, despite both `CONTRIBUTING.md`
-  and `SECURITY.md` telling contributors to run them before opening a PR.**
+- **PARTLY FIXED: CI now runs `cargo clippy -- -D warnings` on `pyroboframes-core`.** At the time of
+  this audit, CI never ran `cargo clippy` or `cargo fmt --check`, despite both `CONTRIBUTING.md`
+  and `SECURITY.md` telling contributors to run them before opening a PR.
   `.github/workflows/ci.yml` has no lint job at all — only build/test/fuzz-build. Because
   nothing enforces it, real lint debt has accumulated silently:
   `cargo clippy --release --features ffmpeg --all-targets -- -D warnings` fails outright

@@ -247,21 +247,15 @@ class SimReadyDataset:
             if prim.IsA(UsdPhysics.Joint):
                 joints.append(str(prim.GetPath()))
         
-        fps = self.fps_override
-        if fps is None:
-            fps = stage.GetFramesPerSecond()
-            if fps == 0:
-                fps = 30.0
-        
-        time_code_range = stage.GetTimeCodesInRange()
-        
+        fps = _frame_rate(stage, self.fps_override)
+
         return {
             "path": self.path,
             "stage_id": stage.GetRootLayer().identifier,
             "fps": fps,
             "start_time_code": stage.GetStartTimeCode(),
             "end_time_code": stage.GetEndTimeCode(),
-            "time_codes_in_range": time_code_range,
+            "time_codes_in_range": _time_codes(stage),
             "simready_profile": self._detected_profile,
             "simready_metadata": self._simready_metadata,
             "articulations": articulations,
@@ -291,27 +285,53 @@ class SimReadyDataset:
         return 1
 
     def to_robotics_dataframe(self):
-        """Load as a RoboticsDataFrame for quick analysis."""
-        import pyarrow as pa
-        import tempfile
+        """Load as a RoboticsDataFrame for quick analysis.
 
+        Each feature becomes a topic with columns ``data[0]``, ``data[1]``, ...;
+        ``log_time`` is nanoseconds since the first frame.
+        """
         from .dataframe import RoboticsDataFrame
 
-        with tempfile.TemporaryDirectory() as tmp:
-            report = _write_lerobot_layout_from_usd(self.path, tmp)
-            return RoboticsDataFrame.from_converted(tmp)
+        report = SimReadyConversionReport()
+        arrays, fps, n_frames = _extract_from_usd(self.path, report, self.fps_override)
+        return RoboticsDataFrame.from_arrays(
+            arrays,
+            [n_frames],
+            fps,
+            {"source": self.path, "fps": fps, "warnings": report.warnings},
+        )
 
     def to_lerobot(self, out_dir: str) -> SimReadyConversionReport:
         """Convert to LeRobot v3.0 layout in ``out_dir``."""
-        return _write_lerobot_layout_from_usd(self.path, out_dir)
+        return _write_lerobot_layout_from_usd(self.path, out_dir, self.fps_override)
 
 
-def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConversionReport:
-    """Convert USD/SimReady stage to LeRobot format."""
-    from pxr import Usd, UsdGeom, UsdPhysics, Gf
-    
-    report = SimReadyConversionReport()
-    
+def _time_codes(stage: Any) -> list[float]:
+    """The stage's frames: every whole time code from start to end, or one for a static stage."""
+    start, end = stage.GetStartTimeCode(), stage.GetEndTimeCode()
+    if end <= start:
+        return [float(start)]
+    return [float(t) for t in range(int(start), int(end) + 1)]
+
+
+def _frame_rate(stage: Any, override: Optional[float]) -> float:
+    """Frames per second of :func:`_time_codes`.
+
+    That is ``timeCodesPerSecond``, which says how long a time code lasts.
+    ``framesPerSecond`` is only the playback rate; USD falls back to it, then to 24.
+    """
+    fps = float(stage.GetTimeCodesPerSecond() if override is None else override)
+    if not 0 < fps < float("inf"):
+        raise ValueError(f"fps must be a positive number, got {fps}")
+    return fps
+
+
+def _extract_from_usd(
+    usd_path: str, report: SimReadyConversionReport, fps: Optional[float] = None
+) -> tuple[dict[str, np.ndarray], float, int]:
+    """Read what the stage recorded: arrays per feature, frame rate and number of frames."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
     # Open stage
     if os.path.isfile(usd_path):
         stage = Usd.Stage.Open(usd_path)
@@ -329,18 +349,17 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
     ds._extract_simready_metadata()
     report.simready_profile = ds._detected_profile
     
-    fps = stage.GetFramesPerSecond()
-    if fps == 0:
-        fps = 30.0
-    
-    start_time = stage.GetStartTimeCode()
-    end_time = stage.GetEndTimeCode()
-    
-    # If no time range, treat as static or single frame
-    if start_time == end_time or end_time < start_time:
-        time_range = [start_time] if start_time else [0.0]
-    else:
-        time_range = list(range(int(start_time), int(end_time) + 1))
+    if fps is None and not (
+        stage.HasAuthoredMetadata("timeCodesPerSecond")
+        or stage.HasAuthoredMetadata("framesPerSecond")
+    ):
+        report.warnings.append(
+            f"The file does not state a frame rate; USD's default of "
+            f"{stage.GetTimeCodesPerSecond():g} was used. Pass fps to set it."
+        )
+    fps = _frame_rate(stage, fps)
+
+    time_range = _time_codes(stage)
     
     all_arrays: dict[str, list[np.ndarray]] = {}
     
@@ -355,33 +374,39 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
                     joint_prims.append(descendant)
             
             if joint_prims:
-                for t in time_range:
-                    joint_positions = []
-                    joint_velocities = []
-                    for joint_prim in joint_prims:
-                        joint = UsdPhysics.Joint(joint_prim)
-                        # Get drive or position
-                        # This is simplified - real implementation would need to handle
-                        # different joint types and drive APIs
-                        joint_positions.append(0.0)
-                        joint_velocities.append(0.0)
-                    
-                    if joint_positions:
-                        key = "observation.state"
-                        all_arrays.setdefault(key, []).append(np.array(joint_positions, dtype=np.float32))
-    
+                rows = [[_joint_position(j, t) for j in joint_prims] for t in time_range]
+                missing = sorted(
+                    {
+                        str(j.GetPath())
+                        for row in rows
+                        for j, value in zip(joint_prims, row)
+                        if value is None
+                    }
+                )
+                if missing:
+                    # A zero here would be indistinguishable from a real reading.
+                    report.warnings.append(
+                        f"{prim.GetPath()}: no recorded joint state for {', '.join(missing)}; "
+                        "observation.state was not written for this articulation."
+                    )
+                else:
+                    for row in rows:
+                        all_arrays.setdefault("observation.state", []).append(
+                            np.array(row, dtype=np.float32)
+                        )
+
     # Extract camera observations
     camera_count = 0
     for prim in stage.Traverse():
         if prim.IsA(UsdGeom.Camera):
             camera_count += 1
             camera_name = f"observation.images.camera{camera_count}"
-            # For recorded data, we'd need to read from rendered outputs
-            # For now, create placeholder or look for image data
-            for t in time_range:
-                # Placeholder - in real scenario would extract rendered frames
-                # or reference to video files
-                all_arrays.setdefault(camera_name, []).append(np.zeros(224 * 224 * 3, dtype=np.float32))
+            # USD stores the camera, not its rendered frames, so there are no
+            # pixels to convert. Say so instead of emitting black images.
+            report.warnings.append(
+                f"{camera_name}: camera {prim.GetPath()} has no recorded frames; "
+                "no image feature was written for it."
+            )
             report.artifacts_found.append(str(prim.GetPath()))
     
     # If no data extracted, add warnings
@@ -405,16 +430,41 @@ def _write_lerobot_layout_from_usd(usd_path: str, out_dir: str) -> SimReadyConve
     if not stacked_all:
         raise ValueError(
             "No valid features extracted from USD stage. "
-            "Check that the stage contains articulation or observation data."
+            "Check that the stage contains articulation or observation data. "
+            + " ".join(report.warnings)
         )
     
-    os.makedirs(out_dir, exist_ok=True)
+    return stacked_all, fps, len(time_range)
+
+
+def _write_lerobot_layout_from_usd(
+    usd_path: str, out_dir: str, fps: Optional[float] = None
+) -> SimReadyConversionReport:
+    """Convert USD/SimReady stage to LeRobot format."""
     from .lerobot import write_lerobot_dataset
-    
-    episode_lengths = [len(time_range)]
-    write_lerobot_dataset(out_dir, stacked_all, episode_lengths)
+
+    report = SimReadyConversionReport()
+    arrays, fps, n_frames = _extract_from_usd(usd_path, report, fps)
+    os.makedirs(out_dir, exist_ok=True)
+    write_lerobot_dataset(out_dir, arrays, [n_frames], fps=fps)
     report.episodes_converted = 1
     return report
+
+
+def _joint_position(joint_prim: Any, time_code: float) -> float | None:
+    """Recorded position of a joint, or ``None`` if the USD holds no state for it.
+
+    Reads ``PhysxSchema.JointStateAPI`` attributes by name, so PhysxSchema
+    itself is not needed. Drive targets are commands, not measurements, and are
+    deliberately not used as a substitute.
+    """
+    for axis in ("angular", "linear", "rotX", "rotY", "rotZ", "transX", "transY", "transZ"):
+        attr = joint_prim.GetAttribute(f"state:{axis}:physics:position")
+        if attr and attr.HasAuthoredValue():
+            value = attr.Get(time_code)
+            if value is not None:
+                return float(value)
+    return None
 
 
 def convert_simready(

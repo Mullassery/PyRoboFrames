@@ -5,6 +5,17 @@ All notable changes to PyRoboFrames are documented in this file.
 ## [Unreleased]
 
 ### Fixed (made-up or lost data)
+- SimReady/USD conversion no longer invents data. It wrote 0.0 for every joint position
+  and black images for every camera. It now reads recorded joint state, and warns and
+  leaves the feature out when the file has none. Datasets converted from USD by earlier
+  versions should be converted again.
+- SimReady/USD conversion wrote 30 fps whatever the file said, and ignored `fps`. It now uses
+  the file's `timeCodesPerSecond`, or the `fps` you pass.
+- `to_robotics_dataframe()` was always empty for SimReady, HDF5 and NetCDF files. It now returns
+  the recorded data.
+- HDF5 and NetCDF conversion wrote 30 fps whatever the file said. `fps` can now be given; if not,
+  robomimic's `control_freq` or the NetCDF time coordinate is used. 30 is assumed only when the
+  file states nothing, with a warning.
 - Recordings converted with camera video could not be opened by `RoboFrameDataset`: the video
   files and columns were named after the camera alone. They now use the feature name
   (`observation.images.<camera>`), as LeRobot does. Convert older ones again.
@@ -12,6 +23,7 @@ All notable changes to PyRoboFrames are documented in this file.
   ground truth, and the jump back to the start is no longer written as an action.
 - `load_dataset` on a LeRobot directory failed on import. It now reads episodes and frames.
 - The SimReady loader returned empty lists and hid errors. It now returns what the stage contains.
+  `SimReadyDataset.inspect()`, which it uses, failed on every stage and now works.
 - `DatasetVersion.append` overwrote or failed instead of appending. It now adds the episodes of
   another LeRobot dataset, video included, and later versions build on the current one.
 - `DeltaEncoder` lost the first value; quantized compression overflowed. Both now restore the

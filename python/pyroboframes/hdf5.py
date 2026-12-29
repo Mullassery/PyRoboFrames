@@ -169,32 +169,42 @@ class HDF5Dataset:
         with h5py.File(self.path, "r") as f:
             return len(self._get_episode_groups(f))
 
-    def to_robotics_dataframe(self) -> Any:
+    def to_robotics_dataframe(self, fps: Optional[float] = None) -> Any:
         """Load all episodes as a :class:`RoboticsDataFrame` for quick analysis.
 
         Returns a :class:`~pyroboframes.dataframe.RoboticsDataFrame` with one
-        topic per feature key, concatenated across all episodes.
+        topic per feature key, concatenated across all episodes. Columns are
+        ``episode_index`` and ``data[0]``, ``data[1]``, ...
+
+        Args:
+            fps: Step rate; ``log_time`` is the step number divided by it. If not
+                given, the ``control_freq`` a robomimic file states is used, else 30
+                is assumed, with a warning.
         """
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-        import tempfile
-
         from .dataframe import RoboticsDataFrame
+        from .lerobot import _choose_fps
 
-        with tempfile.TemporaryDirectory() as tmp:
-            report = _write_lerobot_layout(self.path, tmp, self._episode_key)
-            return RoboticsDataFrame.from_converted(tmp)
+        report = ConversionReport()
+        arrays, lengths = _collect(self, report)
+        fps = _choose_fps(fps, _stated_fps(self.path), report.warnings)
+        return RoboticsDataFrame.from_arrays(
+            arrays,
+            lengths,
+            fps,
+            {"source": self.path, "fps": fps, "warnings": report.warnings},
+        )
 
-    def to_lerobot(self, out_dir: str) -> ConversionReport:
+    def to_lerobot(self, out_dir: str, fps: Optional[float] = None) -> ConversionReport:
         """Convert to LeRobot v3.0 layout in ``out_dir``.
 
         Args:
             out_dir: Output directory (created if it does not exist).
+            fps: Step rate, as for :func:`convert_hdf5`.
 
         Returns:
             A :class:`ConversionReport` describing what was converted.
         """
-        return _write_lerobot_layout(self.path, out_dir, self._episode_key)
+        return _write_lerobot_layout(self.path, out_dir, self._episode_key, fps=fps)
 
     def _get_episode_groups(self, f: Any) -> list[str]:
         """Return sorted episode group names from an open h5py.File."""
@@ -243,11 +253,10 @@ def _write_lerobot_layout(
     *,
     secure: bool = False,
     allow_outside_root: bool = False,
+    fps: Optional[float] = None,
 ) -> ConversionReport:
     """Convert an HDF5 file to LeRobot v3.0 Parquet layout."""
-    import h5py
-    import pyarrow as pa
-    import pyarrow.parquet as pq
+    from .lerobot import _choose_fps, write_lerobot_dataset
 
     report = ConversionReport()
     ds = HDF5Dataset(
@@ -257,14 +266,38 @@ def _write_lerobot_layout(
         secure=secure,
         allow_outside_root=allow_outside_root,
     )
-    hdf5_path = ds.path
-    os.makedirs(os.path.join(out_dir, "data", "chunk-000"), exist_ok=True)
-    os.makedirs(os.path.join(out_dir, "meta", "episodes", "chunk-000"), exist_ok=True)
+    stacked, episode_lengths = _collect(ds, report)
+    fps = _choose_fps(fps, _stated_fps(ds.path), report.warnings)
+    write_lerobot_dataset(out_dir, stacked, episode_lengths, fps=fps)
+    report.episodes_converted = len(episode_lengths)
+    return report
+
+
+def _stated_fps(path: str) -> Optional[float]:
+    """The control rate robomimic stores as JSON in the ``data`` group's ``env_args``."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        env_args = f["data"].attrs.get("env_args") if "data" in f else None
+    if not isinstance(env_args, (str, bytes)):
+        return None
+    try:
+        freq = json.loads(env_args)["env_kwargs"]["control_freq"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return float(freq) if isinstance(freq, (int, float)) and freq > 0 else None
+
+
+def _collect(
+    ds: HDF5Dataset, report: ConversionReport
+) -> tuple[dict[str, np.ndarray], list[int]]:
+    """Read every episode: ``[N, D]`` arrays per feature, and the episode lengths."""
+    import h5py
 
     all_arrays: dict[str, list[np.ndarray]] = {}
     episode_lengths: list[int] = []
 
-    with h5py.File(hdf5_path, "r") as f:
+    with h5py.File(ds.path, "r") as f:
         groups = ds._get_episode_groups(f)
         for group_name in groups:
             ep_data = _flatten_group(f[group_name])
@@ -296,7 +329,7 @@ def _write_lerobot_layout(
                 all_arrays.setdefault(key, []).append(arr.astype(np.float32))
 
     if not episode_lengths:
-        raise ValueError(f"No valid episode groups found in {hdf5_path!r}")
+        raise ValueError(f"No valid episode groups found in {ds.path!r}")
 
     # Stack all episodes per feature.
     stacked: dict[str, np.ndarray] = {}
@@ -308,12 +341,7 @@ def _write_lerobot_layout(
             report.skipped_keys.append(key)
             report.warnings.append(f"Could not stack feature {key!r}: {exc}")
 
-    # Write Parquet.
-    from .lerobot import write_lerobot_dataset
-
-    write_lerobot_dataset(out_dir, stacked, episode_lengths)
-    report.episodes_converted = len(episode_lengths)
-    return report
+    return stacked, episode_lengths
 
 
 def convert_hdf5(
@@ -326,6 +354,7 @@ def convert_hdf5(
     base_dir: Optional[str] = None,
     secure: bool = False,
     allow_outside_root: bool = False,
+    fps: Optional[float] = None,
 ) -> ConversionReport:
     """Convert an HDF5 robot learning dataset to LeRobot v3.0 Parquet layout.
 
@@ -341,6 +370,8 @@ def convert_hdf5(
             root and reject paths outside it.
         allow_outside_root: Escape hatch for ``secure=True`` that permits an absolute path
             outside the default project root.
+        fps: Step rate. If not given, the ``control_freq`` a robomimic file states is used,
+            else 30 is assumed, with a warning.
 
     Returns:
         :class:`ConversionReport` summarising what was converted.
@@ -352,4 +383,5 @@ def convert_hdf5(
         base_dir=base_dir,
         secure=secure,
         allow_outside_root=allow_outside_root,
+        fps=fps,
     )

@@ -167,6 +167,33 @@ class RoboticsDataFrame:
         return cls(frames, metadata)
 
     @classmethod
+    def from_arrays(
+        cls,
+        arrays: dict[str, np.ndarray],
+        episode_lengths: list[int],
+        fps: float,
+        metadata: dict | None = None,
+    ) -> "RoboticsDataFrame":
+        """One topic per ``[N, D]`` array, with columns ``episode_index``, ``data[0]``, ...
+
+        ``log_time`` is the frame number divided by ``fps``, in nanoseconds.
+        """
+        total = sum(episode_lengths)
+        log_time = pa.array(np.rint(np.arange(total) * 1e9 / fps).astype(np.int64))
+        episode = pa.array(np.repeat(np.arange(len(episode_lengths)), episode_lengths))
+        frames = {}
+        for name, values in arrays.items():
+            if len(values) != total:
+                raise ValueError(
+                    f"feature {name!r} has {len(values)} frames, the episodes have {total}"
+                )
+            columns = {"log_time": log_time, "episode_index": episode}
+            for d in range(values.shape[1]):
+                columns[f"data[{d}]"] = pa.array(values[:, d])
+            frames[name] = TopicFrame(name, pa.table(columns))
+        return cls(frames, metadata)
+
+    @classmethod
     def from_mcap(
         cls, mcap_path: str, out_dir: str | None = None
     ) -> "RoboticsDataFrame":

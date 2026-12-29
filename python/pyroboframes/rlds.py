@@ -134,22 +134,15 @@ class RLDSDataset:
             fps: Step rate. RLDS does not store one, so ``log_time`` is the step
                 number divided by this.
         """
-        import pyarrow as pa
-
-        from .dataframe import RoboticsDataFrame, TopicFrame
+        from .dataframe import RoboticsDataFrame
 
         report = ConversionReport()
         arrays, _images, lengths = _collect(self._dataset, self._name, report)
-        log_time = np.rint(np.arange(sum(lengths)) * 1e9 / fps).astype(np.int64)
-        episode = np.repeat(np.arange(len(lengths)), lengths)
-        frames = {}
-        for key, values in arrays.items():
-            columns = {"log_time": pa.array(log_time), "episode_index": pa.array(episode)}
-            for d in range(values.shape[1]):
-                columns[f"data[{d}]"] = pa.array(values[:, d])
-            frames[key] = TopicFrame(key, pa.table(columns))
-        return RoboticsDataFrame(
-            frames, {"source": self._name, "assumed_fps": fps, "warnings": report.warnings}
+        return RoboticsDataFrame.from_arrays(
+            arrays,
+            lengths,
+            fps,
+            {"source": self._name, "assumed_fps": fps, "warnings": report.warnings},
         )
 
     def to_lerobot(
