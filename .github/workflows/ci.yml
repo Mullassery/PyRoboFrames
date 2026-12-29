@@ -135,15 +135,20 @@ jobs:
         # as the package dir) - `cd python` before installing looked for a
         # pyproject.toml/setup.py that was never there, so this step always
         # failed and never actually installed the package.
-        # `simready` brings OpenUSD; without it the SimReady tests skip themselves.
-        run: pip install -e ".[dev,simready]"
+        # Tests skip themselves when what they need is missing: `simready` brings
+        # OpenUSD, `roboreco` brings mcap for the recording tests.
+        run: pip install -e ".[dev,simready,roboreco]"
+
+      - name: Install ffmpeg
+        # The tests that write and decode video skip themselves without it.
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: Run pytest
         # The real test suite lives in ./tests at the repo root, not
         # python/tests (which doesn't exist) - this condition was always
         # false, so pytest never actually ran and this step silently
         # reported success on zero real tests.
-        run: if [ -d "tests" ]; then pytest tests/ -v --tb=short; else echo "No Python tests found"; fi
+        run: if [ -d "tests" ]; then pytest tests/ -v -rs --tb=short; else echo "No Python tests found"; fi
 
   build-wheels:
     name: Wheel (${{ matrix.label }})
